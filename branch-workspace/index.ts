@@ -111,7 +111,8 @@ function isModeFile(cwd: string, filePath: string | undefined): boolean {
 }
 
 function writesModeViaBash(command: string): boolean {
-	return /\.mode\b/.test(command) && /(>+|tee\b|sed\s+-i|perl\s+-pi|mv\b|cp\b|rm\b)/.test(command);
+	const c = command.replace(/\d?>>?\s*\/dev\/null/g, "");
+	return /\.mode\b/.test(c) && /(>+|tee\b|sed\s+-i|perl\s+-pi|mv\b|cp\b|rm\b)/.test(c);
 }
 
 function mutatingBash(command: string): boolean {
@@ -168,9 +169,9 @@ export default function (pi: ExtensionAPI) {
 
 		// Always block direct .mode manipulation
 		if ((event.toolName === "write" || event.toolName === "edit") && isModeFile(ctx.cwd, input.path))
-			return { block: true, reason: "Use /mode discuss|implement to change .mode." };
+			return { block: true, reason: "Use /mode read-only|edit to change .mode." };
 		if (event.toolName === "bash" && input.command && writesModeViaBash(input.command))
-			return { block: true, reason: "Use /mode discuss|implement to change .mode." };
+			return { block: true, reason: "Use /mode read-only|edit to change .mode." };
 
 		if (s.mode !== "read-only") return;
 
