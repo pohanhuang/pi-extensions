@@ -11,6 +11,7 @@
  *   re-parses files that changed since the last run.
  */
 
+import { readFileSync } from "node:fs";
 import { readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -258,6 +259,52 @@ export function getSessionsDir(): string {
 
 export function getDefaultCachePath(): string {
 	return join(getAgentDir(), "usage-extension-cache.json");
+}
+
+// =============================================================================
+// Cost estimation
+// =============================================================================
+
+interface ModelPrice {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+}
+
+let modelPrices: Map<string, ModelPrice> | null = null;
+
+function getModelPrices(): Map<string, ModelPrice> {
+	if (modelPrices) return modelPrices;
+	modelPrices = new Map();
+	try {
+		const store = JSON.parse(readFileSync(join(getAgentDir(), "models-store.json"), "utf8"));
+		for (const provider of Object.values(store) as Array<{ models?: Array<{ id?: unknown; cost?: unknown }> }>) {
+			for (const model of provider?.models ?? []) {
+				const cost = model?.cost as Partial<ModelPrice> | undefined;
+				if (typeof model?.id !== "string" || !cost || modelPrices.has(model.id)) continue;
+				modelPrices.set(model.id, {
+					input: finiteNumber(cost.input),
+					output: finiteNumber(cost.output),
+					cacheRead: finiteNumber(cost.cacheRead),
+					cacheWrite: finiteNumber(cost.cacheWrite),
+				});
+			}
+		}
+	} catch {
+		// No local model store: leave unpriced usage at zero
+	}
+	return modelPrices;
+}
+
+/** Prices usage from Pi's local model store, for providers that report tokens but no cost. */
+export function estimateCost(model: string, usage: { input: number; output: number; cacheRead: number; cacheWrite: number }): number {
+	const price = getModelPrices().get(model);
+	if (!price) return 0;
+	return (
+		(usage.input * price.input + usage.output * price.output + usage.cacheRead * price.cacheRead + usage.cacheWrite * price.cacheWrite) /
+		1_000_000
+	);
 }
 
 // =============================================================================
@@ -719,17 +766,20 @@ export async function parseSessionBuffer(buffer: Buffer, signal?: AbortSignal): 
 					const msg = entry.message;
 					if (msg.usage && msg.provider && msg.model) {
 						const fallbackTs = entry.timestamp ? new Date(entry.timestamp).getTime() : 0;
+						const tokens = {
+							input: msg.usage.input || 0,
+							output: msg.usage.output || 0,
+							cacheRead: msg.usage.cacheRead || 0,
+							cacheWrite: msg.usage.cacheWrite || 0,
+						};
 						messages.push({
 							provider: msg.provider,
 							model: msg.model,
 							thinkingLevel,
 							source: "assistant",
 							sourceId: "",
-							cost: msg.usage.cost?.total || 0,
-							input: msg.usage.input || 0,
-							output: msg.usage.output || 0,
-							cacheRead: msg.usage.cacheRead || 0,
-							cacheWrite: msg.usage.cacheWrite || 0,
+							cost: msg.usage.cost?.total || estimateCost(msg.model, tokens),
+							...tokens,
 							reasoning: msg.usage.reasoning || 0,
 							timestamp: msg.timestamp || (Number.isNaN(fallbackTs) ? 0 : fallbackTs),
 							afterCompaction: compactionPending,
@@ -756,7 +806,7 @@ export async function parseSessionBuffer(buffer: Buffer, signal?: AbortSignal): 
 // On-disk cache
 // =============================================================================
 
-const CACHE_VERSION = 5;
+const CACHE_VERSION = 6;
 
 type CachedMessageTuple = [
 	providerIdx: number,

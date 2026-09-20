@@ -14,7 +14,7 @@ import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import { CancellableLoader, Container, Spacer, matchesKey, visibleWidth, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 
-import { AUXILIARY_PROVIDER, collectUsageData, getAgentDir, splitHourlyKey, TAB_ORDER } from "./data";
+import { AUXILIARY_PROVIDER, collectUsageData, estimateCost, getAgentDir, splitHourlyKey, TAB_ORDER } from "./data";
 import type { CollectProgress } from "./data";
 import type { BaseStats, ProviderStats, TabName, TotalStats, UsageData } from "./data";
 import {
@@ -1326,13 +1326,14 @@ export default function (pi: ExtensionAPI) {
 			if (entry.type !== "message" || entry.message.role !== "assistant") continue;
 			const u = entry.message.usage;
 			if (!u) continue;
+			const tokens = { input: u.input ?? 0, output: u.output ?? 0, cacheRead: u.cacheRead ?? 0, cacheWrite: u.cacheWrite ?? 0 };
 			sessionTotals.messages++;
-			sessionTotals.cost += u.cost?.total ?? 0;
+			sessionTotals.cost += u.cost?.total || estimateCost(entry.message.model, tokens);
 			sessionTotals.tokens.total += u.totalTokens ?? 0;
-			sessionTotals.tokens.input += u.input ?? 0;
-			sessionTotals.tokens.output += u.output ?? 0;
-			sessionTotals.tokens.cacheRead += u.cacheRead ?? 0;
-			sessionTotals.tokens.cacheWrite += u.cacheWrite ?? 0;
+			sessionTotals.tokens.input += tokens.input;
+			sessionTotals.tokens.output += tokens.output;
+			sessionTotals.tokens.cacheRead += tokens.cacheRead;
+			sessionTotals.tokens.cacheWrite += tokens.cacheWrite;
 		}
 		snapshotPrompt(ctx);
 		refreshFooter(ctx);
@@ -1341,7 +1342,7 @@ export default function (pi: ExtensionAPI) {
 		if (event.message.role === "assistant") {
 			const u = event.message.usage;
 			sessionTotals.messages++;
-			sessionTotals.cost += u.cost.total;
+			sessionTotals.cost += u.cost.total || estimateCost(event.message.model, u);
 			sessionTotals.tokens.total += u.totalTokens;
 			sessionTotals.tokens.input += u.input;
 			sessionTotals.tokens.output += u.output;

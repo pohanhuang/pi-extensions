@@ -18,6 +18,8 @@ pi -e ./usage-dashboard/index.ts
 
 - Footer shows live session cost — survives `/reload` without resetting
 - `/usage` opens a full dashboard: daily spend, per-model breakdown, cache efficiency
+- Providers that report tokens but no cost (e.g. `claude-bridge`) are priced from Pi's local
+  `models-store.json` rates instead of showing $0
 
 ## Usage
 
