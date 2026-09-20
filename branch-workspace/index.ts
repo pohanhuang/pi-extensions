@@ -216,21 +216,28 @@ export default function (pi: ExtensionAPI) {
 		description: "Show or set workspace mode: read-only, edit",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			const s = ensure(ctx.cwd);
+
+			const apply = async (next: string) => {
+				writeFileSync(join(s.dir, ".mode"), `${next}\n`, "utf8");
+				ctx.ui.notify(`mode: ${next}`, "info");
+				if (next !== "edit") return;
+				await ctx.waitForIdle();
+				pi.sendUserMessage(`Mode is now edit. Carry out what we agreed on above — follow the conversation and the Plan / Next sections of workspace.md (${s.wsFile}). If nothing concrete was agreed on yet, say so and stop.`);
+			};
+
 			const next = args.trim().split(/\s+/)[0];
 			if (!next) {
 				if (!ctx.hasUI) { ctx.ui.notify(`mode: ${s.mode}`, "info"); return; }
 				const choice = await ctx.ui.select(`Current mode: ${s.mode}`, [...MODES]);
 				if (!choice) return;
-				writeFileSync(join(s.dir, ".mode"), `${choice}\n`, "utf8");
-				ctx.ui.notify(`mode: ${choice}`, "info");
+				await apply(choice);
 				return;
 			}
 			if (!(MODES as readonly string[]).includes(next)) {
 				ctx.ui.notify("mode must be: read-only, edit", "error");
 				return;
 			}
-			writeFileSync(join(s.dir, ".mode"), `${next}\n`, "utf8");
-			ctx.ui.notify(`mode: ${next}`, "info");
+			await apply(next);
 		},
 	});
 
