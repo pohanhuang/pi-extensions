@@ -911,7 +911,8 @@ class UsageComponent {
 			const p = model.providers[i]!;
 			const cursor = i === this.graphLegendIndex ? th.fg("accent", "▸ ") : "  ";
 			const name = this.graphHidden.has(p.name) ? th.fg("dim", p.name) : i === this.graphLegendIndex ? th.fg("accent", p.name) : p.name;
-			lines.push(`${treeIndent}${cursor}${padRight(name, providerWidth + 2)} ${padLeft(formatValue(p.total), costWidth)}  ${padLeft(formatTokens(p.tokens), tokenWidth)}`);
+			const color = seriesColor(i) + "●" + COLOR_RESET + " ";
+			lines.push(`${treeIndent}${cursor}${color}${padRight(name, providerWidth)} ${padLeft(formatValue(p.total), costWidth)}  ${padLeft(formatTokens(p.tokens), tokenWidth)}`);
 			if (p !== detail) continue;
 			for (let j = 0; j < rows.length; j++) {
 				const m = rows[j]!;
@@ -1114,10 +1115,10 @@ class UsageComponent {
 		name: string,
 		stats: BaseStats & { sessions: Set<string> | number },
 		layout: TableLayout,
-		options: { indent?: number; selected?: boolean; dimAll?: boolean; prefix?: string } = {}
+		options: { indent?: number; selected?: boolean; dimAll?: boolean; prefix?: string; colorIndex?: number } = {}
 	): string {
 		const th = this.theme;
-		const { indent = 0, selected = false, dimAll = false, prefix } = options;
+		const { indent = 0, selected = false, dimAll = false, prefix, colorIndex } = options;
 
 		const rawPrefix = prefix ?? " ".repeat(indent);
 		const safePrefix = layout.nameWidth > 0 ? truncateToWidth(rawPrefix, layout.nameWidth, "") : "";
@@ -1126,7 +1127,8 @@ class UsageComponent {
 		const truncName = innerNameWidth > 0 ? truncateToWidth(name, innerNameWidth) : "";
 		const styledName = selected ? th.fg("accent", truncName) : dimAll ? th.fg("dim", truncName) : truncName;
 
-		let row = safePrefix + (innerNameWidth > 0 ? padRight(styledName, innerNameWidth) : "");
+		const colorSwatch = colorIndex !== undefined && indent === 0 ? seriesColor(colorIndex) + "●" + COLOR_RESET + " " : "";
+		let row = safePrefix + colorSwatch + (innerNameWidth > 0 ? padRight(styledName, innerNameWidth) : "");
 
 		for (const col of layout.columns) {
 			const value = fitCell(col.getValue(stats), col.width, "right");
@@ -1163,6 +1165,7 @@ class UsageComponent {
 				this.renderDataRow(providerName, providerStats, layout, {
 					selected: isSelected,
 					prefix,
+					colorIndex: i,
 				})
 			);
 
