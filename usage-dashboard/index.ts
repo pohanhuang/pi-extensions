@@ -37,7 +37,7 @@ import {
 } from "./export";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 // =============================================================================
 // Footer Settings
@@ -121,9 +121,10 @@ function topChildren(children: PromptItem[], max = 8): PromptItem[] {
 function promptSections(prompt: string): PromptSection[] {
 	const skillsStart = prompt.indexOf("The following skills provide specialized instructions");
 	const skillsEnd = prompt.indexOf("</available_skills>");
-	const contextStart = prompt.indexOf("# Project Context");
-	const metadataStart = Math.max(prompt.lastIndexOf("\nCurrent date:"), prompt.lastIndexOf("\nCurrent date and time:"));
-	const boundary = [contextStart, skillsStart, metadataStart].filter((n) => n >= 0).sort((a, b) => a - b)[0] ?? prompt.length;
+	const projectStart = [prompt.indexOf("# Project Context"), prompt.indexOf("<project_context>")].filter((n) => n >= 0).sort((a, b) => a - b)[0] ?? -1;
+	const workspaceStart = prompt.indexOf("## Per-Branch Workspace");
+	const runtimeStart = [prompt.indexOf("\nCurrent date:"), prompt.indexOf("\nCurrent date and time:"), prompt.indexOf("\nCurrent working directory:")].filter((n) => n >= 0).sort((a, b) => a - b)[0] ?? -1;
+	const boundary = [projectStart, skillsStart, runtimeStart, workspaceStart].filter((n) => n >= 0).sort((a, b) => a - b)[0] ?? prompt.length;
 	const base = prompt.slice(0, boundary);
 	const splitBase = (label: string, start: number, end: number): PromptSection | null => end > start ? { label, chars: end - start, text: base.slice(start, end), children: [] } : null;
 	const guidelines = base.indexOf("\nGuidelines:");
@@ -131,27 +132,36 @@ function promptSections(prompt: string): PromptSection[] {
 	const baseParts = guidelines >= 0
 		? [
 			splitBase("System", 0, guidelines),
-			splitBase("AGENTS.md / rules", guidelines + 1, piDocs >= 0 ? piDocs : base.length),
+			splitBase("Agent guidelines", guidelines + 1, piDocs >= 0 ? piDocs : base.length),
 			splitBase("Pi docs hints", piDocs >= 0 ? piDocs + 1 : base.length, base.length),
 		].filter((p): p is PromptSection => p !== null)
 		: [splitBase("System", 0, base.length)].filter((p): p is PromptSection => p !== null);
 	const sections: PromptSection[] = [...baseParts];
-	if (contextStart >= 0) {
-		const end = [skillsStart, metadataStart, prompt.length].filter((n) => n > contextStart).sort((a, b) => a - b)[0]!;
-		const text = prompt.slice(contextStart, end);
-		const matches = [...text.matchAll(/^## (.+)$/gm)];
-		sections.push({ label: "Context files", chars: text.length, text, children: topChildren(matches.map((m, i) => {
-			const start = m.index!, end = matches[i + 1]?.index ?? text.length;
-			return { label: m[1]!, chars: end - start, text: text.slice(start, end) };
-		})) });
+	if (projectStart >= 0) {
+		const close = prompt.indexOf("</project_context>", projectStart);
+		const end = close >= 0 ? close + "</project_context>".length : [skillsStart, runtimeStart, workspaceStart, prompt.length].filter((n) => n > projectStart).sort((a, b) => a - b)[0]!;
+		const text = prompt.slice(projectStart, end);
+		const children = [...text.matchAll(/<project_instructions path="([^"]+)">([\s\S]*?)<\/project_instructions>/g)].map((m) => ({ label: basename(m[1]!), chars: m[0].length, text: m[0] }));
+		sections.push({ label: "Project instructions", chars: text.length, text, children: topChildren(children) });
 	}
 	if (skillsStart >= 0) {
-		const end = skillsEnd >= 0 ? skillsEnd + "</available_skills>".length : (metadataStart >= 0 ? metadataStart : prompt.length);
+		const end = skillsEnd >= 0 ? skillsEnd + "</available_skills>".length : [runtimeStart, workspaceStart, prompt.length].filter((n) => n > skillsStart).sort((a, b) => a - b)[0]!;
 		const text = prompt.slice(skillsStart, end);
 		const children = [...text.matchAll(/<skill>([\s\S]*?)<\/skill>/g)].map((m) => ({ label: m[1]!.match(/<name>([\s\S]*?)<\/name>/)?.[1]?.trim() ?? "skill", chars: m[0].length, text: m[0] }));
 		sections.push({ label: "Skills", chars: text.length, text, children: topChildren(children) });
 	}
-	if (metadataStart >= 0) sections.push({ label: "Metadata", chars: prompt.length - metadataStart, text: prompt.slice(metadataStart), children: [] });
+	if (runtimeStart >= 0) {
+		const end = workspaceStart > runtimeStart ? workspaceStart : prompt.length;
+		sections.push({ label: "Runtime context", chars: end - runtimeStart, text: prompt.slice(runtimeStart, end), children: [] });
+	}
+	if (workspaceStart >= 0) {
+		const text = prompt.slice(workspaceStart);
+		const matches = [...text.matchAll(/^### (.+)$/gm)];
+		sections.push({ label: "Workspace context", chars: text.length, text, children: topChildren(matches.map((m, i) => {
+			const start = m.index!, end = matches[i + 1]?.index ?? text.length;
+			return { label: m[1]!, chars: end - start, text: text.slice(start, end) };
+		})) });
+	}
 	return sections.filter((section) => section.chars > 0);
 }
 
@@ -424,6 +434,7 @@ class UsageComponent {
 	private insightDetail: PromptSection | null = null;
 	private insightContent: PromptItem | null = null;
 	private historyIndex = 0;
+	private historyOffset = 0;
 	private historySelected: string | null = null;
 	private currentSessionId: string;
 	private currentPrompt: string;
@@ -715,6 +726,8 @@ class UsageComponent {
 			this.insightContent = null;
 			this.insightIndex = 0;
 		} else return false;
+		this.historyOffset = Math.min(this.historyOffset, this.historyIndex);
+		if (this.historyIndex >= this.historyOffset + 10) this.historyOffset = this.historyIndex - 9;
 		this.requestRender();
 		return true;
 	}
@@ -934,7 +947,8 @@ class UsageComponent {
 		const rows = detail ? detail.children : this.promptSections;
 		const total = detail ? detail.chars : this.promptSections.reduce((sum, section) => sum + section.chars, 0);
 		const source = this.historySelected ? `History ${this.historySelected.slice(0, 8)}` : "Current session";
-		const lines = [th.bold(detail ? `${detail.label} sources` : `${source} prompt sources`), th.fg("dim", detail ? "Esc back · source sizes" : "Assembled system prompt · source sizes · Enter details"), ""];
+		const detailHint = detail?.label === "Skills" ? "Injected skill declarations only · Esc back" : "Esc back · source sizes";
+		const lines = [th.bold(detail ? `${detail.label} sources` : `${source} prompt sources`), th.fg("dim", detail ? detailHint : "Assembled system prompt · source sizes · Enter details"), ""];
 		const colors: ("accent" | "success" | "warning" | "thinkingHigh")[] = ["accent", "success", "warning", "thinkingHigh"];
 		if (!detail) {
 			const widthBar = Math.max(20, Math.min(width - 4, 60));
@@ -1052,16 +1066,18 @@ class UsageComponent {
 			lines.push(...this.renderInsights(width));
 			return lines;
 		}
-		for (let i = 0; i < sessions.length; i++) {
-			const session = sessions[i]!;
-			const marker = i === this.historyIndex ? th.fg("accent", "▸ ") : th.fg("dim", "· ");
+		const shown = sessions.slice(this.historyOffset, this.historyOffset + 10);
+		for (let i = 0; i < shown.length; i++) {
+			const session = shown[i]!;
+			const marker = this.historyOffset + i === this.historyIndex ? th.fg("accent", "▸ ") : th.fg("dim", "· ");
 			const label = `${new Date(session.timestamp).toLocaleString()}  ${session.cwd || "unknown"}`;
 			const saved = loadPromptSnapshot(session.id) !== null || session.id === this.currentSessionId;
 			const suffix = th.fg(saved ? "success" : "dim", `${saved ? "burden" : "no snapshot"}  ${formatTokens(session.tokens.total)}  ${session.messages} msgs`);
 			lines.push(`${marker}${truncateToWidth(label, Math.max(12, width - visibleWidth(marker + suffix) - 2))} ${suffix}`);
 		}
 		if (!sessions.length) lines.push(th.fg("dim", "No session usage recorded."));
-		lines.push("", th.fg("dim", "[↑↓] choose  [Enter] run burden  [Tab] view  [q] close"));
+		else lines.push(th.fg("dim", `${this.historyOffset + 1}–${this.historyOffset + shown.length} of ${sessions.length}`));
+		lines.push("", th.fg("dim", "[↑↓] scroll  [Enter] run burden  [Tab] view  [q] close"));
 		return lines;
 	}
 
