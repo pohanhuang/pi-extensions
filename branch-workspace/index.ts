@@ -24,7 +24,6 @@ Not started.
 `;
 
 const AGENTS_TEMPLATE = "# Agent Instructions\n\n<!-- Shared behavior and constraints for this repository. -->\n";
-const CHANGES_TEMPLATE = "# Changes\n\n<!-- Auto-generated commit log. -->\n";
 
 // =============================================================================
 // Git / workspace helpers
@@ -82,14 +81,12 @@ function migrateWorkspace(dir: string): void {
 	writeFileSync(wsFile, parts.length ? parts.join("\n\n") + "\n" : WORKSPACE_TEMPLATE, "utf8");
 }
 
-function ensure(cwd: string): { dir: string; wsFile: string; changesFile: string; mode: Mode; reset: boolean } {
+function ensure(cwd: string): { dir: string; wsFile: string; mode: Mode; reset: boolean } {
 	const dir = workspaceDir(cwd);
 	mkdirSync(dir, { recursive: true });
 	writeMissing(join(cwd, ".pi", "agents.md"), AGENTS_TEMPLATE);
 	migrateWorkspace(dir);
 	const wsFile = join(dir, "workspace.md");
-	const changesFile = join(dir, "changes.md");
-	writeMissing(changesFile, CHANGES_TEMPLATE);
 
 	const modePath = join(dir, ".mode");
 	let reset = false;
@@ -97,7 +94,7 @@ function ensure(cwd: string): { dir: string; wsFile: string; changesFile: string
 	const raw = readFileSync(modePath, "utf8");
 	const mode = normalizeMode(raw);
 	if (mode !== raw.trim()) { writeFileSync(modePath, "read-only\n", "utf8"); reset = true; }
-	return { dir, wsFile, changesFile, mode, reset };
+	return { dir, wsFile, mode, reset };
 }
 
 function isWorkspaceFile(cwd: string, filePath: string | undefined): boolean {
@@ -124,22 +121,11 @@ function mutatingBash(command: string): boolean {
 	return /(^|[;&|()\s])(rm|mv|cp|touch|mkdir|rmdir|ln|chmod|chown|npm|pnpm|yarn|git\s+(commit|add|reset|checkout|switch|merge|rebase|clean|stash|push|pull|apply|am))\b|>>?|\btee\b/.test(c);
 }
 
-function recordChange(changesFile: string, hash: string, files: string[]): void {
-	const now = new Date().toISOString().replace("T", " ").slice(0, 16);
-	const names = files.map(f => f.split("/").pop()).join(", ");
-	const entry = `\n## ${now} · ${hash}\nFiles: ${names}\n`;
-	const existing = existsSync(changesFile) ? readFileSync(changesFile, "utf8").trimEnd() : CHANGES_TEMPLATE.trimEnd();
-	writeFileSync(changesFile, existing + "\n" + entry, "utf8");
-}
-
 // =============================================================================
 // Extension
 // =============================================================================
 
 export default function (pi: ExtensionAPI) {
-	// Files written during the current agent turn, flushed to git on agent_settled.
-	let pendingFiles = new Set<string>();
-
 	// On session start / reload: always drop back to discuss.
 	// /mode implement only lasts for the current session.
 	pi.on("session_start", (_event, ctx) => {
@@ -182,30 +168,6 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (event.toolName === "bash" && input.command && mutatingBash(input.command))
 			return { block: true, terminate: true, reason: "Blocked mutating bash: read-only mode." };
-	});
-
-	// Collect files written/edited during the turn for auto-commit.
-	pi.on("tool_result", (event, _ctx) => {
-		if (event.isError) return;
-		if (event.toolName !== "write" && event.toolName !== "edit") return;
-		const input = event.input as { path?: string };
-		if (input.path) pendingFiles.add(input.path);
-	});
-
-	// Auto-commit all files written during the turn once the agent settles.
-	pi.on("agent_settled", (_event, ctx) => {
-		if (pendingFiles.size === 0) return;
-		const files = [...pendingFiles];
-		pendingFiles = new Set();
-		const s = ensure(ctx.cwd);
-		try {
-			execSync(`git add ${files.map(f => `"${f}"`).join(" ")}`, { cwd: ctx.cwd, stdio: "ignore" });
-			const names = files.map(f => f.split("/").pop()).join(", ");
-			execSync(`git commit -m "feat: ${names}"`, { cwd: ctx.cwd, stdio: "ignore" });
-			const hash = execSync("git rev-parse --short HEAD", { cwd: ctx.cwd, encoding: "utf8" }).trim();
-			recordChange(s.changesFile, hash, files);
-			if (ctx.hasUI) ctx.ui.notify(`committed ${hash} · ${files.length} file(s)`, "info");
-		} catch { /* not a git repo or nothing new to commit */ }
 	});
 
 	// =============================================================================
