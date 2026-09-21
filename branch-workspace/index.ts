@@ -47,11 +47,11 @@ function read(path: string): string {
 	return readFileSync(path, "utf8").trimEnd();
 }
 
+const MODE_ALIASES: Record<string, Mode> = { e: "edit", r: "read-only", discuss: "read-only", implement: "edit" };
+
 function normalizeMode(value: string): Mode {
 	const m = value.trim();
-	// Migrate legacy mode names
-	if (m === "discuss") return "read-only";
-	if (m === "implement") return "edit";
+	if (m in MODE_ALIASES) return MODE_ALIASES[m]!;
 	return (MODES as readonly string[]).includes(m) ? (m as Mode) : "read-only";
 }
 
@@ -126,21 +126,19 @@ function mutatingBash(command: string): boolean {
 // =============================================================================
 
 export default function (pi: ExtensionAPI) {
-	// On session start / reload: always drop back to discuss.
-	// /mode implement only lasts for the current session.
+	// On session start / reload: always drop back to read-only.
 	pi.on("session_start", (_event, ctx) => {
 		const s = ensure(ctx.cwd);
 		if (s.mode !== "read-only") writeFileSync(join(s.dir, ".mode"), "read-only\n", "utf8");
 		if (ctx.hasUI && (s.reset || s.mode !== "read-only")) ctx.ui.notify("mode: read-only", "info");
 	});
 
-	// Inject branch workspace context (AGENTS.md + workspace.md) into every agent turn.
-	// In discuss mode, append a guard that blocks the agent from making code changes.
+	// Inject branch workspace context into every agent turn.
 	pi.on("before_agent_start", (event, ctx) => {
 		const s = ensure(ctx.cwd);
 		const agentsMd = existsSync(join(ctx.cwd, "AGENTS.md")) ? join(ctx.cwd, "AGENTS.md") : join(ctx.cwd, ".pi", "agents.md");
 		const guard = s.mode === "read-only"
-			? `\n\nMODE GUARD: mode is read-only. Investigate before you answer: read the actual files, trace the real flow, verify your assumptions with read/grep, THEN respond. Never propose a change and discover the problem afterwards. If something is still ambiguous after reading, ask instead of guessing. No code changes, installs, commits, or mutations to project files. You MAY write to workspace.md (${s.wsFile}) to capture notes.`
+			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Never propose a change before you have read the relevant files. Never guess. Never suggest an edit unprompted. If ambiguous after reading, ask one focused question. Absolutely no code changes, writes, installs, commits, or any mutation to project files. You MAY write to workspace.md (${s.wsFile}) to capture notes.`
 			: "";
 		return {
 			systemPrompt: `${event.systemPrompt}\n\n## Per-Branch Workspace\nBranch: ${branch(ctx.cwd)}\nWorkspace: ${s.dir}\nCurrent mode: ${s.mode}${guard}\n\n### ${agentsMd.endsWith("AGENTS.md") ? "AGENTS.md" : ".pi/agents.md"}\n${read(agentsMd)}\n\n### workspace.md\n${read(s.wsFile)}`,
@@ -148,20 +146,19 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// Gate tool calls based on current mode.
-	// .mode file is always read-only via tools — use /mode to change it.
 	pi.on("tool_call", (event, ctx) => {
 		const s = ensure(ctx.cwd);
 		const input = event.input as { path?: string; command?: string };
 
-		// Always block direct .mode manipulation
+		// Always block direct mode-file manipulation
 		if ((event.toolName === "write" || event.toolName === "edit") && isModeFile(ctx.cwd, input.path))
-			return { block: true, reason: "Use /mode read-only|edit to change .mode." };
+			return { block: true, reason: "Use /mode read-only|edit to change the mode file." };
 		if (event.toolName === "bash" && input.command && writesModeViaBash(input.command))
-			return { block: true, reason: "Use /mode read-only|edit to change .mode." };
+			return { block: true, reason: "Use /mode read-only|edit to change the mode file." };
 
 		if (s.mode !== "read-only") return;
 
-		// read-only mode: only workspace.md writes are allowed
+		// read-only: only workspace.md writes are allowed
 		if (event.toolName === "write" || event.toolName === "edit") {
 			if (isWorkspaceFile(ctx.cwd, input.path)) return;
 			return { block: true, terminate: true, reason: "Blocked: in read-only mode, file writes are limited to workspace.md." };
@@ -174,32 +171,48 @@ export default function (pi: ExtensionAPI) {
 	// Commands
 	// =============================================================================
 
+	const applyMode = async (next: Mode, s: ReturnType<typeof ensure>, ctx: ExtensionCommandContext) => {
+		writeFileSync(join(s.dir, ".mode"), `${next}\n`, "utf8");
+		ctx.ui.notify(`mode: ${next}`, "info");
+		if (next !== "edit") return;
+		await ctx.waitForIdle();
+		pi.sendUserMessage(`Mode is now edit. Carry out what we agreed on above — follow the conversation and the Plan / Next sections of workspace.md (${s.wsFile}). If nothing concrete was agreed on yet, say so and stop.`);
+	};
+
 	pi.registerCommand("mode", {
-		description: "Show or set workspace mode: read-only, edit",
+		description: "Show or set workspace mode: read-only (r), edit (e)",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			const s = ensure(ctx.cwd);
+			const raw = args.trim().split(/\s+/)[0] ?? "";
 
-			const apply = async (next: string) => {
-				writeFileSync(join(s.dir, ".mode"), `${next}\n`, "utf8");
-				ctx.ui.notify(`mode: ${next}`, "info");
-				if (next !== "edit") return;
-				await ctx.waitForIdle();
-				pi.sendUserMessage(`Mode is now edit. Carry out what we agreed on above — follow the conversation and the Plan / Next sections of workspace.md (${s.wsFile}). If nothing concrete was agreed on yet, say so and stop.`);
-			};
-
-			const next = args.trim().split(/\s+/)[0];
-			if (!next) {
+			if (!raw) {
 				if (!ctx.hasUI) { ctx.ui.notify(`mode: ${s.mode}`, "info"); return; }
 				const choice = await ctx.ui.select(`Current mode: ${s.mode}`, [...MODES]);
 				if (!choice) return;
-				await apply(choice);
+				await applyMode(choice as Mode, s, ctx);
 				return;
 			}
-			if (!(MODES as readonly string[]).includes(next)) {
-				ctx.ui.notify("mode must be: read-only, edit", "error");
+
+			const next: Mode | null = raw in MODE_ALIASES ? MODE_ALIASES[raw]! : (MODES as readonly string[]).includes(raw) ? (raw as Mode) : null;
+			if (!next) {
+				ctx.ui.notify("mode must be: read-only (r), edit (e)", "error");
 				return;
 			}
-			await apply(next);
+			await applyMode(next, s, ctx);
+		},
+	});
+
+	pi.registerCommand("e", {
+		description: "Shortcut: switch to edit mode",
+		handler: async (_args: string, ctx: ExtensionCommandContext) => {
+			await applyMode("edit", ensure(ctx.cwd), ctx);
+		},
+	});
+
+	pi.registerCommand("r", {
+		description: "Shortcut: switch to read-only mode",
+		handler: async (_args: string, ctx: ExtensionCommandContext) => {
+			await applyMode("read-only", ensure(ctx.cwd), ctx);
 		},
 	});
 

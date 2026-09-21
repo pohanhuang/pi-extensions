@@ -17,7 +17,7 @@ pi -e ./branch-workspace/index.ts
 ## Features
 
 - Each git branch gets `.pi/<branch>/workspace.md` injected as context every session
-- **read-only mode** — blocks all file writes and mutating bash (planning only)
+- **read-only mode** — reads and traces the codebase before answering; blocks writes and mutating bash
 - **edit mode** — full access; commits only when you explicitly run `/ws commit`
 - Switching to edit mode automatically kicks off whatever was agreed on in the conversation
 - `AGENTS.md` (or `.pi/agents.md`) injected as shared repo instructions
@@ -26,8 +26,10 @@ pi -e ./branch-workspace/index.ts
 
 ```
 /mode                  show current mode
-/mode read-only        switch to read-only (planning only)
-/mode edit             switch to edit and start implementing
+/mode read-only, /mode r  switch to read-only
+/mode edit, /mode e       switch to edit and start implementing
+/r                       shortcut for read-only mode
+/e                       shortcut for edit mode
 /ws                    pick a workspace section to update from conversation
 /ws plan               update the Plan section
 /ws <section>          update or create any section
@@ -49,4 +51,4 @@ pi -e ./branch-workspace/index.ts
 - Every session start / `/reload` resets `.mode` to `read-only` — `/mode edit` only lasts the current session
 - Missing `.mode` → defaults to `read-only`
 - Invalid value → resets to `read-only` with a warning
-- Only `/mode` can change `.mode` — direct file writes are blocked
+- Only `/mode`, `/r`, or `/e` can change `.mode` — direct file writes are blocked
