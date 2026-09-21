@@ -113,7 +113,11 @@ function loadPromptSnapshot(id: string): string | null {
 	} catch { return null; }
 }
 
-function topChildren(children: PromptItem[], max = 8): PromptItem[] {
+const MAX_INSIGHT_ROWS = 5;
+const MAX_INSIGHT_CONTENT_LINES = 10;
+const MAX_HISTORY_ROWS = 5;
+
+function topChildren(children: PromptItem[], max = MAX_INSIGHT_ROWS): PromptItem[] {
 	if (children.length <= max) return children;
 	return [...children.slice(0, max - 1), { label: "Other", chars: children.slice(max - 1).reduce((sum, child) => sum + child.chars, 0), text: children.slice(max - 1).map((child) => child.text).filter(Boolean).join("\n") }];
 }
@@ -147,7 +151,13 @@ function promptSections(prompt: string): PromptSection[] {
 	if (skillsStart >= 0) {
 		const end = skillsEnd >= 0 ? skillsEnd + "</available_skills>".length : [runtimeStart, workspaceStart, prompt.length].filter((n) => n > skillsStart).sort((a, b) => a - b)[0]!;
 		const text = prompt.slice(skillsStart, end);
-		const children = [...text.matchAll(/<skill>([\s\S]*?)<\/skill>/g)].map((m) => ({ label: m[1]!.match(/<name>([\s\S]*?)<\/name>/)?.[1]?.trim() ?? "skill", chars: m[0].length, text: m[0] }));
+		const children = [...text.matchAll(/<skill>([\s\S]*?)<\/skill>/g)].map((m) => {
+			const skill = m[1]!;
+			const location = skill.match(/<location>([\s\S]*?)<\/location>/)?.[1]?.trim();
+			let content = m[0];
+			try { if (location) content = readFileSync(location, "utf8"); } catch { /* declaration remains useful */ }
+			return { label: skill.match(/<name>([\s\S]*?)<\/name>/)?.[1]?.trim() ?? "skill", chars: m[0].length, text: content };
+		});
 		sections.push({ label: "Skills", chars: text.length, text, children: topChildren(children) });
 	}
 	if (runtimeStart >= 0) {
@@ -359,9 +369,9 @@ function previewText(text: string | undefined, width: number, limit = 18): strin
 	if (!text) return [];
 	const raw = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 	const useful = raw
-		.filter((line) => !/^(You are an expert coding assistant|Available tools:|In addition to the tools|The following skills|Use the read tool|When a skill file|<\/?available_skills>|<\/?skill>|<location>|<description>|<\/description>)/.test(line))
+		.filter((line) => !/^(You are an expert coding assistant|Available tools:|In addition to the tools|The following skills|Use the read tool|When a skill file|<\/?available_skills>|<\/?skill>|<location>|<description>|<\/description>)$/.test(line))
 		.filter((line) => !/^- (read|bash|edit|write): /.test(line))
-		.map((line) => line.replace(/<\/?name>/g, ""))
+		.map((line) => line.replace(/<\/?[^>]+>/g, "").trim())
 		.filter(Boolean);
 	return (useful.length ? useful : raw)
 		.slice(0, limit)
@@ -432,7 +442,9 @@ class UsageComponent {
 	private promptSections: PromptSection[];
 	private insightIndex = 0;
 	private insightDetail: PromptSection | null = null;
+	private insightParentIndex = 0;
 	private insightContent: PromptItem | null = null;
+	private insightContentOffset = 0;
 	private historyIndex = 0;
 	private historyOffset = 0;
 	private historySelected: string | null = null;
@@ -548,8 +560,8 @@ class UsageComponent {
 		}
 
 		if (matchesKey(data, "escape") && (this.insightContent || this.insightDetail || (this.viewMode === "history" && this.historySelected))) {
-			if (this.insightContent) this.insightContent = null;
-			else if (this.insightDetail) this.insightDetail = null;
+			if (this.insightContent) { this.insightContent = null; this.insightContentOffset = 0; }
+			else if (this.insightDetail) { this.insightDetail = null; this.insightIndex = this.insightParentIndex; }
 			else this.historySelected = null;
 			this.requestRender();
 			return;
@@ -673,8 +685,20 @@ class UsageComponent {
 		return true;
 	}
 
+	private scrollInsightContent(delta: number): void {
+		if (!this.insightContent) return;
+		const lines = previewText(this.insightContent.text, 10_000, 10_000);
+		this.insightContentOffset = Math.min(Math.max(0, lines.length - MAX_INSIGHT_CONTENT_LINES), Math.max(0, this.insightContentOffset + delta));
+		this.requestRender();
+	}
+
 	private handleInsightInput(data: string): boolean {
-		if (this.insightContent) return false;
+		if (this.insightContent) {
+			if (matchesKey(data, "up")) this.scrollInsightContent(-1);
+			else if (matchesKey(data, "down")) this.scrollInsightContent(1);
+			else return false;
+			return true;
+		}
 		const rows = this.insightDetail ? this.insightDetail.children : this.promptSections;
 		if (matchesKey(data, "up")) this.insightIndex = Math.max(0, this.insightIndex - 1);
 		else if (matchesKey(data, "down")) this.insightIndex = Math.min(Math.max(rows.length - 1, 0), this.insightIndex + 1);
@@ -682,10 +706,12 @@ class UsageComponent {
 			const row = rows[this.insightIndex];
 			if (!row) return true;
 			if (!this.insightDetail && "children" in row && row.children.length) {
+				this.insightParentIndex = this.insightIndex;
 				this.insightDetail = row;
 				this.insightIndex = 0;
 			} else {
 				this.insightContent = row;
+				this.insightContentOffset = 0;
 			}
 		} else return false;
 		this.requestRender();
@@ -724,10 +750,11 @@ class UsageComponent {
 			this.promptSections = promptSections(prompt);
 			this.insightDetail = null;
 			this.insightContent = null;
+			this.insightContentOffset = 0;
 			this.insightIndex = 0;
 		} else return false;
 		this.historyOffset = Math.min(this.historyOffset, this.historyIndex);
-		if (this.historyIndex >= this.historyOffset + 10) this.historyOffset = this.historyIndex - 9;
+		if (this.historyIndex >= this.historyOffset + MAX_HISTORY_ROWS) this.historyOffset = this.historyIndex - (MAX_HISTORY_ROWS - 1);
 		this.requestRender();
 		return true;
 	}
@@ -941,7 +968,10 @@ class UsageComponent {
 	private renderInsights(width: number): string[] {
 		const th = this.theme;
 		if (this.insightContent) {
-			return [th.bold(this.insightContent.label), th.fg("dim", `${formatNumber(this.insightContent.chars)} chars · Esc back`), "", ...previewText(this.insightContent.text, width, 24).map((line) => th.fg("dim", line)), ""];
+			const content = previewText(this.insightContent.text, width, 10_000);
+			const shown = content.slice(this.insightContentOffset, this.insightContentOffset + MAX_INSIGHT_CONTENT_LINES);
+			const range = content.length > MAX_INSIGHT_CONTENT_LINES ? ` · ${this.insightContentOffset + 1}–${this.insightContentOffset + shown.length}/${content.length}` : "";
+			return [th.bold(this.insightContent.label), th.fg("dim", `${formatNumber(this.insightContent.chars)} chars${range} · ↑↓ scroll · Esc back`), "", ...shown.map((line) => th.fg("muted", line)), ""];
 		}
 		const detail = this.insightDetail;
 		const rows = detail ? detail.children : this.promptSections;
@@ -1066,7 +1096,7 @@ class UsageComponent {
 			lines.push(...this.renderInsights(width));
 			return lines;
 		}
-		const shown = sessions.slice(this.historyOffset, this.historyOffset + 10);
+		const shown = sessions.slice(this.historyOffset, this.historyOffset + MAX_HISTORY_ROWS);
 		for (let i = 0; i < shown.length; i++) {
 			const session = shown[i]!;
 			const marker = this.historyOffset + i === this.historyIndex ? th.fg("accent", "▸ ") : th.fg("dim", "· ");
@@ -1267,6 +1297,10 @@ class UsageComponent {
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.type === "wheel" && this.insightContent) {
+			this.scrollInsightContent(event.wheelDelta ?? 0);
+			return { handled: true, render: true };
+		}
 		if (this.viewMode !== "graph" || event.type !== "click" || event.button !== "left") return undefined;
 		const legendStart = 20;
 		const idx = event.y - legendStart;
