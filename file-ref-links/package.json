@@ -1,0 +1,24 @@
+{
+  "name": "@po.dev/pi-file-ref-links",
+  "version": "0.1.0",
+  "description": "Render File references lines as plain path:line so terminal Ctrl+click can open them",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "file",
+    "references"
+  ],
+  "license": "MIT",
+  "files": [
+    "index.ts",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}
