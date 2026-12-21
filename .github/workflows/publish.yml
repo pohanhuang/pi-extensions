@@ -13,7 +13,6 @@ on:
         options:
           - branch-workspace
           - file-ref-links
-          - model-settings
           - pi-ask-me
           - usage-dashboard
       dry_run:

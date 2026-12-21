@@ -13,4 +13,4 @@ Personal [pi](https://github.com/earendil-works/pi) extensions.
 
 ## Releasing
 
-Bump the extension's `package.json` version, push, then run **Actions → publish → Run workflow** and pick the extension (or `gh workflow run publish.yml -f package=<dir>`). Tick *dry run* to check first. Publishing uses npm Trusted Publishing, so no token is stored; each package needs a Trusted Publisher on npmjs.com for this repo and workflow `publish.yml`. A new extension must also be added to the `package` options in `.github/workflows/publish.yml`.
+Bump the extension's `package.json` version, push, then run **Actions → publish → Run workflow** and pick the extension (or `gh workflow run publish.yml -f package=<dir>`). Tick *dry run* to check first. Publishing uses npm Trusted Publishing, so no token is stored; each package needs a Trusted Publisher on npmjs.com for this repo and workflow `publish.yml`. A new extension (including `model-settings` once it has been published) must be added to the `package` options in `.github/workflows/publish.yml`.
