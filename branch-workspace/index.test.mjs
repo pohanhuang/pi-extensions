@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import branchWorkspace from "./index.ts";
+
+function setup(t, branch) {
+	const cwd = mkdtempSync(join(tmpdir(), "branch-workspace-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	execFileSync("git", ["init", "-q", "-b", branch], { cwd });
+	const events = new Map();
+	const commands = new Map();
+	const messages = [];
+	branchWorkspace({
+		on: (name, handler) => events.set(name, handler),
+		registerCommand: (name, { handler }) => commands.set(name, handler),
+		sendUserMessage: (message) => messages.push(message),
+	});
+	const ctx = { cwd, hasUI: false, ui: { notify() {} }, waitForIdle: async () => {} };
+	return {
+		start: () => events.get("session_start")({}, ctx),
+		prompt: () => events.get("before_agent_start")({ systemPrompt: "" }, ctx).systemPrompt,
+		command: (name, args = "") => commands.get(name)(args, ctx),
+		write: (path) => events.get("tool_call")({ toolName: "write", input: { path } }, ctx),
+		notes: join(cwd, ".pi", branch, "workspace.md"),
+		messages,
+	};
+}
+
+test("main does not create notes or allow note commands and writes", async (t) => {
+	const pi = setup(t, "main");
+	pi.start();
+	assert.equal(existsSync(pi.notes), false);
+	await pi.command("ws", "plan");
+	assert.equal(pi.messages.length, 0);
+	assert.equal(pi.write(".pi/main/workspace.md")?.block, true);
+	await pi.command("e");
+	assert.equal(pi.write("@.pi/main/workspace.md")?.block, true);
+	assert.equal(pi.write("README.md"), undefined);
+	assert.equal(pi.messages.length, 0, "Implement on main must not start an unattended task");
+	await pi.command("ws", "commit");
+	assert.equal(pi.messages.length, 1);
+	assert.equal(existsSync(pi.notes), false);
+});
+
+test("existing main notes are ignored without being deleted", (t) => {
+	const pi = setup(t, "main");
+	pi.start();
+	writeFileSync(pi.notes, "Old plan from main");
+	assert.doesNotMatch(pi.prompt(), /Old plan from main/);
+	assert.equal(readFileSync(pi.notes, "utf8"), "Old plan from main");
+});
+
+test("Research lets Pi discuss and stress-test plans without enabling code edits", async (t) => {
+	const pi = setup(t, "feature");
+	pi.start();
+	await pi.command("e");
+	assert.equal(pi.write("README.md"), undefined);
+	await pi.command("mode", "research");
+	assert.match(pi.prompt(), /Current mode: Research · read-only/);
+	assert.match(pi.prompt(), /grilling/);
+	assert.equal(pi.write("README.md")?.block, true);
+	assert.equal(pi.write(pi.notes), undefined);
+	assert.equal(pi.messages.length, 1);
+});
+
+test("/i starts Implement mode using only the current work branch's notes", async (t) => {
+	const pi = setup(t, "feature");
+	pi.start();
+	assert.equal(existsSync(pi.notes), true);
+	assert.equal(pi.write(pi.notes), undefined);
+	await pi.command("i");
+	assert.match(pi.prompt(), /Current mode: Implement/);
+	assert.match(pi.messages[0], /^Mode is now Implement\./);
+	assert.ok(pi.messages[0].includes(pi.notes));
+	assert.match(pi.messages[0], /without asking/i);
+	assert.match(pi.messages[0], /blocker/i);
+	assert.equal(pi.write(".pi/main/workspace.md")?.block, true);
+	await pi.command("ws", "plan");
+	assert.ok(pi.messages[1].includes(pi.notes));
+});

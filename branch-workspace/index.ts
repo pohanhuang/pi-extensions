@@ -35,8 +35,8 @@ function branch(cwd: string): string {
 	} catch { return "main"; }
 }
 
-function workspaceDir(cwd: string): string {
-	return join(cwd, ".pi", branch(cwd).replace(/[\\/]/g, "-"));
+function workspaceDir(cwd: string, ref = branch(cwd)): string {
+	return join(cwd, ".pi", ref.replace(/[\\/]/g, "-"));
 }
 
 function writeMissing(path: string, content: string): void {
@@ -47,7 +47,11 @@ function read(path: string): string {
 	return readFileSync(path, "utf8").trimEnd();
 }
 
-const MODE_ALIASES: Record<string, Mode> = { e: "edit", r: "read-only", discuss: "read-only", implement: "edit" };
+const MODE_ALIASES: Record<string, Mode> = { i: "edit", e: "edit", r: "read-only", research: "read-only", discuss: "read-only", implement: "edit" };
+
+function modeLabel(mode: Mode): string {
+	return mode === "read-only" ? "Research · read-only" : "Implement";
+}
 
 function normalizeMode(value: string): Mode {
 	const m = value.trim();
@@ -81,11 +85,12 @@ function migrateWorkspace(dir: string): void {
 	writeFileSync(wsFile, parts.length ? parts.join("\n\n") + "\n" : WORKSPACE_TEMPLATE, "utf8");
 }
 
-function ensure(cwd: string): { dir: string; wsFile: string; mode: Mode; reset: boolean } {
-	const dir = workspaceDir(cwd);
+function ensure(cwd: string): { ref: string; dir: string; wsFile: string; mode: Mode; reset: boolean } {
+	const ref = branch(cwd);
+	const dir = workspaceDir(cwd, ref);
 	mkdirSync(dir, { recursive: true });
 	writeMissing(join(cwd, ".pi", "agents.md"), AGENTS_TEMPLATE);
-	migrateWorkspace(dir);
+	if (ref !== "main") migrateWorkspace(dir);
 	const wsFile = join(dir, "workspace.md");
 
 	const modePath = join(dir, ".mode");
@@ -94,12 +99,7 @@ function ensure(cwd: string): { dir: string; wsFile: string; mode: Mode; reset: 
 	const raw = readFileSync(modePath, "utf8");
 	const mode = normalizeMode(raw);
 	if (mode !== raw.trim()) { writeFileSync(modePath, "read-only\n", "utf8"); reset = true; }
-	return { dir, wsFile, mode, reset };
-}
-
-function isWorkspaceFile(cwd: string, filePath: string | undefined): boolean {
-	if (!filePath) return false;
-	return resolve(cwd, filePath) === resolve(join(workspaceDir(cwd), "workspace.md"));
+	return { ref, dir, wsFile, mode, reset };
 }
 
 function isModeFile(cwd: string, filePath: string | undefined): boolean {
@@ -130,7 +130,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		const s = ensure(ctx.cwd);
 		if (s.mode !== "read-only") writeFileSync(join(s.dir, ".mode"), "read-only\n", "utf8");
-		if (ctx.hasUI && (s.reset || s.mode !== "read-only")) ctx.ui.notify("mode: read-only", "info");
+		if (ctx.hasUI && (s.reset || s.mode !== "read-only")) ctx.ui.notify(`mode: ${modeLabel("read-only")}`, "info");
 	});
 
 	// Inject branch workspace context into every agent turn.
@@ -138,10 +138,11 @@ export default function (pi: ExtensionAPI) {
 		const s = ensure(ctx.cwd);
 		const agentsMd = existsSync(join(ctx.cwd, "AGENTS.md")) ? join(ctx.cwd, "AGENTS.md") : join(ctx.cwd, ".pi", "agents.md");
 		const guard = s.mode === "read-only"
-			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Never propose a change before you have read the relevant files. Never guess. Never suggest an edit unprompted. If ambiguous after reading, ask one focused question. Absolutely no code changes, writes, installs, commits, or any mutation to project files. You MAY write to workspace.md (${s.wsFile}) to capture notes.`
+			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Discuss ideas and propose plans after reading the relevant files, but do not implement them. Before finalizing a plan or when you identify a material concern, use the grilling skill if available; otherwise ask focused questions with recommendations. Absolutely no code changes, writes, installs, commits, or any mutation to project files.${s.ref === "main" ? "" : ` You MAY write to workspace.md (${s.wsFile}) to capture notes.`}`
 			: "";
+		const notes = s.ref === "main" ? "" : `\n\n### workspace.md\n${read(s.wsFile)}`;
 		return {
-			systemPrompt: `${event.systemPrompt}\n\n## Per-Branch Workspace\nBranch: ${branch(ctx.cwd)}\nWorkspace: ${s.dir}\nCurrent mode: ${s.mode}${guard}\n\n### ${agentsMd.endsWith("AGENTS.md") ? "AGENTS.md" : ".pi/agents.md"}\n${read(agentsMd)}\n\n### workspace.md\n${read(s.wsFile)}`,
+			systemPrompt: `${event.systemPrompt}\n\n## Per-Branch Workspace\nBranch: ${s.ref}\nWorkspace: ${s.dir}\nCurrent mode: ${modeLabel(s.mode)}${guard}\n\nNever write workspace notes to .pi/main/workspace.md. Keep notes on the work branch only.\n\n### ${agentsMd.endsWith("AGENTS.md") ? "AGENTS.md" : ".pi/agents.md"}\n${read(agentsMd)}${notes}`,
 		};
 	});
 
@@ -152,18 +153,18 @@ export default function (pi: ExtensionAPI) {
 
 		// Always block direct mode-file manipulation
 		if ((event.toolName === "write" || event.toolName === "edit") && isModeFile(ctx.cwd, input.path))
-			return { block: true, reason: "Use /mode read-only|edit to change the mode file." };
+			return { block: true, reason: "Use /mode research|implement to change the mode file." };
 		if (event.toolName === "bash" && input.command && writesModeViaBash(input.command))
-			return { block: true, reason: "Use /mode read-only|edit to change the mode file." };
+			return { block: true, reason: "Use /mode research|implement to change the mode file." };
 
-		if (s.mode !== "read-only") return;
-
-		// read-only: only workspace.md writes are allowed
 		if (event.toolName === "write" || event.toolName === "edit") {
-			if (isWorkspaceFile(ctx.cwd, input.path)) return;
-			return { block: true, terminate: true, reason: "Blocked: in read-only mode, file writes are limited to workspace.md." };
+			const target = input.path && resolve(ctx.cwd, input.path.replace(/^@/, ""));
+			if (target === resolve(ctx.cwd, ".pi", "main", "workspace.md"))
+				return { block: true, reason: "Workspace notes are disabled on main. Use the work branch instead." };
+			if (s.mode === "read-only" && target !== resolve(s.wsFile))
+				return { block: true, terminate: true, reason: s.ref === "main" ? "Blocked: no file writes in read-only mode on main." : "Blocked: in read-only mode, file writes are limited to workspace.md." };
 		}
-		if (event.toolName === "bash" && input.command && mutatingBash(input.command))
+		if (s.mode === "read-only" && event.toolName === "bash" && input.command && mutatingBash(input.command))
 			return { block: true, terminate: true, reason: "Blocked mutating bash: read-only mode." };
 	});
 
@@ -173,44 +174,45 @@ export default function (pi: ExtensionAPI) {
 
 	const applyMode = async (next: Mode, s: ReturnType<typeof ensure>, ctx: ExtensionCommandContext) => {
 		writeFileSync(join(s.dir, ".mode"), `${next}\n`, "utf8");
-		ctx.ui.notify(`mode: ${next}`, "info");
-		if (next !== "edit") return;
+		const manual = next === "edit" && s.ref === "main";
+		ctx.ui.notify(`mode: ${modeLabel(next)}${manual ? " (manual on main)" : ""}`, "info");
+		if (next !== "edit" || manual) return;
 		await ctx.waitForIdle();
-		pi.sendUserMessage(`Mode is now edit. Carry out what we agreed on above — follow the conversation and the Plan / Next sections of workspace.md (${s.wsFile}). If nothing concrete was agreed on yet, say so and stop.`);
+		pi.sendUserMessage(`Mode is now Implement. Carry out the agreed task for this branch from the conversation and the Plan / Next sections of workspace.md (${s.wsFile}). If no concrete task is agreed or the scope conflicts, say so and stop. Otherwise, make routine decisions without asking and keep working until the agreed finish line or a blocker that requires user input. If one step is blocked, complete any independent work before reporting the blocker. Record progress and the next step in that workspace so a later session can resume. Stay within the authorized scope; do not commit, push, or open a PR unless authorized. Report results and remaining blockers at the end.`);
 	};
 
 	pi.registerCommand("mode", {
-		description: "Show or set workspace mode: read-only (r), edit (e)",
+		description: "Show or set workspace mode: Research (r), Implement (i)",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			const s = ensure(ctx.cwd);
 			const raw = args.trim().split(/\s+/)[0] ?? "";
 
 			if (!raw) {
-				if (!ctx.hasUI) { ctx.ui.notify(`mode: ${s.mode}`, "info"); return; }
-				const choice = await ctx.ui.select(`Current mode: ${s.mode}`, [...MODES]);
-				if (!choice) return;
-				await applyMode(choice as Mode, s, ctx);
+				if (!ctx.hasUI) { ctx.ui.notify(`mode: ${modeLabel(s.mode)}`, "info"); return; }
+				const choice = await ctx.ui.select(`Current mode: ${modeLabel(s.mode)}`, MODES.map(modeLabel));
+				const selected = MODES.find(mode => modeLabel(mode) === choice);
+				if (selected) await applyMode(selected, s, ctx);
 				return;
 			}
 
 			const next: Mode | null = raw in MODE_ALIASES ? MODE_ALIASES[raw]! : (MODES as readonly string[]).includes(raw) ? (raw as Mode) : null;
 			if (!next) {
-				ctx.ui.notify("mode must be: read-only (r), edit (e)", "error");
+				ctx.ui.notify("mode must be: research (r), implement (i)", "error");
 				return;
 			}
 			await applyMode(next, s, ctx);
 		},
 	});
 
-	pi.registerCommand("e", {
-		description: "Shortcut: switch to edit mode",
-		handler: async (_args: string, ctx: ExtensionCommandContext) => {
-			await applyMode("edit", ensure(ctx.cwd), ctx);
-		},
-	});
+	for (const command of ["i", "e"]) {
+		pi.registerCommand(command, {
+			description: "Shortcut: switch to Implement mode",
+			handler: async (_args, ctx) => applyMode("edit", ensure(ctx.cwd), ctx),
+		});
+	}
 
 	pi.registerCommand("r", {
-		description: "Shortcut: switch to read-only mode",
+		description: "Shortcut: switch to Research (read-only)",
 		handler: async (_args: string, ctx: ExtensionCommandContext) => {
 			await applyMode("read-only", ensure(ctx.cwd), ctx);
 		},
@@ -223,6 +225,10 @@ export default function (pi: ExtensionAPI) {
 			const parts = args.trim().split(/\s+/);
 			let section = parts[0]?.toLowerCase() ?? "";
 			const extra = parts.slice(1).join(" ").trim();
+			if (s.ref === "main" && section !== "commit") {
+				ctx.ui.notify("Workspace notes are disabled on main. Use the work branch instead.", "warning");
+				return;
+			}
 
 			// No args → show selector
 			if (!section) {
