@@ -6,10 +6,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import branchWorkspace from "./index.ts";
 
-function setup(t, branch) {
-	const cwd = mkdtempSync(join(tmpdir(), "branch-workspace-"));
-	t.after(() => rmSync(cwd, { recursive: true, force: true }));
-	execFileSync("git", ["init", "-q", "-b", branch], { cwd });
+function setup(t, branch, sharedCwd) {
+	const cwd = sharedCwd ?? mkdtempSync(join(tmpdir(), "branch-workspace-"));
+	if (!sharedCwd) {
+		t.after(() => rmSync(cwd, { recursive: true, force: true }));
+		execFileSync("git", ["init", "-q", "-b", branch], { cwd });
+	}
 	const events = new Map();
 	const commands = new Map();
 	const messages = [];
@@ -20,6 +22,7 @@ function setup(t, branch) {
 	});
 	const ctx = { cwd, hasUI: false, ui: { notify() {} }, waitForIdle: async () => {} };
 	return {
+		cwd,
 		start: () => events.get("session_start")({}, ctx),
 		prompt: () => events.get("before_agent_start")({ systemPrompt: "" }, ctx).systemPrompt,
 		command: (name, args = "") => commands.get(name)(args, ctx),
@@ -45,6 +48,15 @@ test("main does not create notes or allow note commands and writes", async (t) =
 	assert.equal(existsSync(pi.notes), false);
 });
 
+test("another session starting on the same branch does not reset this session's mode", async (t) => {
+	const a = setup(t, "main");
+	a.start();
+	await a.command("i");
+	assert.equal(a.write("README.md"), undefined);
+	setup(t, "main", a.cwd).start();
+	assert.equal(a.write("README.md"), undefined);
+});
+
 test("existing main notes are ignored without being deleted", (t) => {
 	const pi = setup(t, "main");
 	pi.start();
@@ -61,6 +73,7 @@ test("Research lets Pi discuss and stress-test plans without enabling code edits
 	await pi.command("mode", "research");
 	assert.match(pi.prompt(), /Current mode: Research · read-only/);
 	assert.match(pi.prompt(), /grilling/);
+	assert.match(pi.prompt(), /too complex/);
 	assert.equal(pi.write("README.md")?.block, true);
 	assert.equal(pi.write(pi.notes), undefined);
 	assert.equal(pi.messages.length, 1);

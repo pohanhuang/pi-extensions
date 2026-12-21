@@ -53,12 +53,6 @@ function modeLabel(mode: Mode): string {
 	return mode === "read-only" ? "Research · read-only" : "Implement";
 }
 
-function normalizeMode(value: string): Mode {
-	const m = value.trim();
-	if (m in MODE_ALIASES) return MODE_ALIASES[m]!;
-	return (MODES as readonly string[]).includes(m) ? (m as Mode) : "read-only";
-}
-
 /** Parse H1 section names from workspace.md */
 function parseHeaders(wsFile: string): string[] {
 	try {
@@ -85,31 +79,14 @@ function migrateWorkspace(dir: string): void {
 	writeFileSync(wsFile, parts.length ? parts.join("\n\n") + "\n" : WORKSPACE_TEMPLATE, "utf8");
 }
 
-function ensure(cwd: string): { ref: string; dir: string; wsFile: string; mode: Mode; reset: boolean } {
+function ensure(cwd: string, mode: Mode): { ref: string; dir: string; wsFile: string; mode: Mode } {
 	const ref = branch(cwd);
 	const dir = workspaceDir(cwd, ref);
 	mkdirSync(dir, { recursive: true });
 	writeMissing(join(cwd, ".pi", "agents.md"), AGENTS_TEMPLATE);
 	if (ref !== "main") migrateWorkspace(dir);
 	const wsFile = join(dir, "workspace.md");
-
-	const modePath = join(dir, ".mode");
-	let reset = false;
-	if (!existsSync(modePath)) writeFileSync(modePath, "read-only\n", "utf8");
-	const raw = readFileSync(modePath, "utf8");
-	const mode = normalizeMode(raw);
-	if (mode !== raw.trim()) { writeFileSync(modePath, "read-only\n", "utf8"); reset = true; }
-	return { ref, dir, wsFile, mode, reset };
-}
-
-function isModeFile(cwd: string, filePath: string | undefined): boolean {
-	if (!filePath) return false;
-	return resolve(cwd, filePath) === resolve(join(workspaceDir(cwd), ".mode"));
-}
-
-function writesModeViaBash(command: string): boolean {
-	const c = command.replace(/\d?>>?\s*\/dev\/null/g, "");
-	return /\.mode\b/.test(c) && /(>+|tee\b|sed\s+-i|perl\s+-pi|mv\b|cp\b|rm\b)/.test(c);
+	return { ref, dir, wsFile, mode };
 }
 
 function mutatingBash(command: string): boolean {
@@ -126,19 +103,25 @@ function mutatingBash(command: string): boolean {
 // =============================================================================
 
 export default function (pi: ExtensionAPI) {
+	// Mode lives in this session only. A shared file let any other pi session
+	// (or /reload) on the same branch silently flip this one back to read-only.
+	let mode: Mode = "read-only";
+	const state = (cwd: string) => ensure(cwd, mode);
+
 	// On session start / reload: always drop back to read-only.
 	pi.on("session_start", (_event, ctx) => {
-		const s = ensure(ctx.cwd);
-		if (s.mode !== "read-only") writeFileSync(join(s.dir, ".mode"), "read-only\n", "utf8");
-		if (ctx.hasUI && (s.reset || s.mode !== "read-only")) ctx.ui.notify(`mode: ${modeLabel("read-only")}`, "info");
+		const was = mode;
+		mode = "read-only";
+		state(ctx.cwd);
+		if (ctx.hasUI && was !== mode) ctx.ui.notify(`mode: ${modeLabel(mode)}`, "info");
 	});
 
 	// Inject branch workspace context into every agent turn.
 	pi.on("before_agent_start", (event, ctx) => {
-		const s = ensure(ctx.cwd);
+		const s = state(ctx.cwd);
 		const agentsMd = existsSync(join(ctx.cwd, "AGENTS.md")) ? join(ctx.cwd, "AGENTS.md") : join(ctx.cwd, ".pi", "agents.md");
 		const guard = s.mode === "read-only"
-			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Discuss ideas and propose plans after reading the relevant files, but do not implement them. Before finalizing a plan or when you identify a material concern, use the grilling skill if available; otherwise ask focused questions with recommendations. Absolutely no code changes, writes, installs, commits, or any mutation to project files.${s.ref === "main" ? "" : ` You MAY write to workspace.md (${s.wsFile}) to capture notes.`}`
+			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Discuss ideas and propose plans after reading the relevant files, but do not implement them. Before finalizing a plan, when you identify a material concern, or when the design is too complex to explain in one pass (several components, multiple viable options with unclear trade-offs, or changes to an existing interface), use the grilling skill if available; otherwise ask focused questions with recommendations. Absolutely no code changes, writes, installs, commits, or any mutation to project files.${s.ref === "main" ? "" : ` You MAY write to workspace.md (${s.wsFile}) to capture notes.`}`
 			: "";
 		const notes = s.ref === "main" ? "" : `\n\n### workspace.md\n${read(s.wsFile)}`;
 		return {
@@ -148,14 +131,8 @@ export default function (pi: ExtensionAPI) {
 
 	// Gate tool calls based on current mode.
 	pi.on("tool_call", (event, ctx) => {
-		const s = ensure(ctx.cwd);
+		const s = state(ctx.cwd);
 		const input = event.input as { path?: string; command?: string };
-
-		// Always block direct mode-file manipulation
-		if ((event.toolName === "write" || event.toolName === "edit") && isModeFile(ctx.cwd, input.path))
-			return { block: true, reason: "Use /mode research|implement to change the mode file." };
-		if (event.toolName === "bash" && input.command && writesModeViaBash(input.command))
-			return { block: true, reason: "Use /mode research|implement to change the mode file." };
 
 		if (event.toolName === "write" || event.toolName === "edit") {
 			const target = input.path && resolve(ctx.cwd, input.path.replace(/^@/, ""));
@@ -173,7 +150,7 @@ export default function (pi: ExtensionAPI) {
 	// =============================================================================
 
 	const applyMode = async (next: Mode, s: ReturnType<typeof ensure>, ctx: ExtensionCommandContext) => {
-		writeFileSync(join(s.dir, ".mode"), `${next}\n`, "utf8");
+		mode = next;
 		const manual = next === "edit" && s.ref === "main";
 		ctx.ui.notify(`mode: ${modeLabel(next)}${manual ? " (manual on main)" : ""}`, "info");
 		if (next !== "edit" || manual) return;
@@ -184,7 +161,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("mode", {
 		description: "Show or set workspace mode: Research (r), Implement (i)",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
-			const s = ensure(ctx.cwd);
+			const s = state(ctx.cwd);
 			const raw = args.trim().split(/\s+/)[0] ?? "";
 
 			if (!raw) {
@@ -207,21 +184,21 @@ export default function (pi: ExtensionAPI) {
 	for (const command of ["i", "e"]) {
 		pi.registerCommand(command, {
 			description: "Shortcut: switch to Implement mode",
-			handler: async (_args, ctx) => applyMode("edit", ensure(ctx.cwd), ctx),
+			handler: async (_args, ctx) => applyMode("edit", state(ctx.cwd), ctx),
 		});
 	}
 
 	pi.registerCommand("r", {
 		description: "Shortcut: switch to Research (read-only)",
 		handler: async (_args: string, ctx: ExtensionCommandContext) => {
-			await applyMode("read-only", ensure(ctx.cwd), ctx);
+			await applyMode("read-only", state(ctx.cwd), ctx);
 		},
 	});
 
 	pi.registerCommand("ws", {
 		description: "Update workspace.md. /ws [section] to target a section, /ws to pick from menu.",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
-			const s = ensure(ctx.cwd);
+			const s = state(ctx.cwd);
 			const parts = args.trim().split(/\s+/);
 			let section = parts[0]?.toLowerCase() ?? "";
 			const extra = parts.slice(1).join(" ").trim();
