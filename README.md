@@ -10,3 +10,7 @@ Personal [pi](https://github.com/earendil-works/pi) extensions.
 | [branch-workspace](./branch-workspace/) | Research mode (`/r`) for discussing plans, Implement mode (`/i`) for following through, and notes on work branches only |
 | [pi-ask-me](./pi-ask-me/) | `ask_me` tool that blocks the turn until you answer, reports blocked state to herdr |
 | [file-ref-links](./file-ref-links/) | Clickable `path:line` lines in the File references section |
+
+## Releasing
+
+Bump the extension's `package.json` version, push, then run **Actions → publish → Run workflow** and pick the extension (or `gh workflow run publish.yml -f package=<dir>`). Tick *dry run* to check first. Publishing uses npm Trusted Publishing, so no token is stored; each package needs a Trusted Publisher on npmjs.com for this repo and workflow `publish.yml`. A new extension must also be added to the `package` options in `.github/workflows/publish.yml`.

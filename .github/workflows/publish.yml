@@ -1,0 +1,56 @@
+name: publish
+
+# Manual: Actions → publish → Run workflow, pick the extension.
+# Auth is npm Trusted Publishing (OIDC); no npm token is stored anywhere.
+# Each package needs a Trusted Publisher on npmjs.com pointing at this repo
+# and the workflow file name `publish.yml`.
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Extension directory to publish
+        type: choice
+        options:
+          - branch-workspace
+          - file-ref-links
+          - model-settings
+          - pi-ask-me
+          - usage-dashboard
+      dry_run:
+        description: Dry run (pack only, do not publish)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write # OIDC; required for trusted publishing
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.package }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@^11.5.1
+      - name: Check the version in package.json is new
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "::error::$name@$version is already on npm. Bump the version in package.json and push first."
+            exit 1
+          fi
+          echo "Publishing $name@$version"
+      - name: Test (if the extension has tests)
+        run: if compgen -G "*.test.*" >/dev/null; then node --test; fi
+      - name: Publish
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then npm publish --access public --dry-run; else npm publish --access public; fi

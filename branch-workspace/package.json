@@ -9,6 +9,11 @@
     "workspace"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pohanhuang/pi-extensions.git",
+    "directory": "branch-workspace"
+  },
   "files": [
     "index.ts",
     "README.md"

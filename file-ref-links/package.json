@@ -9,6 +9,11 @@
     "references"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pohanhuang/pi-extensions.git",
+    "directory": "file-ref-links"
+  },
   "files": [
     "index.ts",
     "README.md"

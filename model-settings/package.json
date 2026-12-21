@@ -9,6 +9,11 @@
     "settings"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pohanhuang/pi-extensions.git",
+    "directory": "model-settings"
+  },
   "files": [
     "index.ts",
     "README.md"

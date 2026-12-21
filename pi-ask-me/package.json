@@ -10,6 +10,11 @@
     "ask"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pohanhuang/pi-extensions.git",
+    "directory": "pi-ask-me"
+  },
   "files": [
     "index.ts",
     "README.md"
