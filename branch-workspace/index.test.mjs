@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -23,6 +23,7 @@ function setup(t, branch, sharedCwd) {
 	const ctx = { cwd, hasUI: false, ui: { notify() {} }, waitForIdle: async () => {} };
 	return {
 		cwd,
+		ctx,
 		start: () => events.get("session_start")({}, ctx),
 		prompt: () => events.get("before_agent_start")({ systemPrompt: "" }, ctx).systemPrompt,
 		command: (name, args = "") => commands.get(name)(args, ctx),
@@ -133,6 +134,57 @@ test("the check runs in the worktree the command cds into, using the main checko
 	assert.equal(await pi.bash("cd wt && gh pr create --fill"), undefined);
 	assert.equal((await pi.bash("gh pr create --fill")).block, true);
 	assert.equal((await pi.bash('cd "$W" && gh pr create --fill')).block, true);
+});
+
+function addWorktree(cwd, name) {
+	const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd });
+	git("commit", "-qm", "init", "--allow-empty");
+	git("worktree", "add", "-q", name, "-b", name);
+}
+
+function addPlan(root, name) {
+	const dir = join(root, "docs", "superpowers", "plans");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, name), name);
+	return join(realpathSync(dir), name);
+}
+
+test("/p <idea> asks for a plan in the main checkout, and /i then runs it even on main", async (t) => {
+	const pi = setup(t, "main");
+	pi.start();
+	await pi.command("i");
+	await pi.command("p", "chunk big reports");
+	const plans = join(realpathSync(pi.cwd), "docs", "superpowers", "plans");
+	assert.match(pi.prompt(), /Current mode: Research/);
+	assert.match(pi.messages[0], /writing-plans/);
+	assert.ok(pi.messages[0].includes("chunk big reports"));
+	assert.ok(pi.messages[0].includes(plans));
+	const plan = join(plans, "2026-01-01-chunks.md");
+	assert.equal(pi.write(plan), undefined);
+	assert.equal(pi.write("README.md")?.block, true);
+	await pi.command("i");
+	assert.ok(pi.messages[1].includes(plan));
+	assert.doesNotMatch(pi.messages[1], /\.pi\/main/);
+});
+
+test("/p lists plans from every worktree, newest first, and loads the picked one", async (t) => {
+	const pi = setup(t, "main");
+	pi.start();
+	addWorktree(pi.cwd, "other");
+	addPlan(pi.cwd, "2026-01-01-old.md");
+	const picked = addPlan(join(pi.cwd, "other"), "2026-02-02-new.md");
+	let options;
+	pi.ctx.hasUI = true;
+	pi.ctx.ui.select = async (_title, list) => { options = list; return list[0]; };
+	await pi.command("p");
+	assert.match(options[0], /2026-02-02-new.*other/);
+	assert.match(options[1], /2026-01-01-old.*main/);
+	assert.equal(options.length, 3);
+	assert.ok(pi.messages[0].includes(picked));
+	assert.equal(pi.write("other/.pi/other/workspace.md"), undefined);
+	assert.equal(pi.write("other/.pi/main/workspace.md")?.block, true);
+	await pi.command("i");
+	assert.ok(pi.messages[1].includes(picked));
 });
 
 test("/i starts Implement mode using only the current work branch's notes", async (t) => {

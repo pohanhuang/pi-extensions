@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { execFile, execSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -91,6 +91,44 @@ function ensure(cwd: string, mode: Mode): { ref: string; dir: string; wsFile: st
 }
 
 // =============================================================================
+// Plans
+// =============================================================================
+
+const PLANS_DIR = join("docs", "superpowers", "plans");
+const PLAN_FILE = /[\\/]docs[\\/]superpowers[\\/]plans[\\/][^\\/]+\.md$/;
+const BRANCH_NOTES = /[\\/]\.pi[\\/](?!main[\\/])[^\\/]+[\\/]workspace\.md$/;
+const NEW_PLAN = "+ new plan…";
+
+/** Checkouts of this repository, main checkout first. */
+function worktrees(cwd: string): { root: string; ref: string }[] {
+	try {
+		const out = execSync("git worktree list --porcelain", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		return out.trim().split("\n\n").map((entry) => ({
+			root: /^worktree (.+)$/m.exec(entry)![1]!,
+			ref: /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1] ?? "detached",
+		}));
+	} catch { return [{ root: cwd, ref: "main" }]; }
+}
+
+/** Plan files across all checkouts, newest name first. Plans are often untracked, so each worktree can have its own. */
+function listPlans(cwd: string): { label: string; path: string }[] {
+	const byName = new Map<string, { path: string; ref: string; mtime: number; body: string }>();
+	for (const { root, ref } of worktrees(cwd)) {
+		const dir = join(root, PLANS_DIR);
+		if (!existsSync(dir)) continue;
+		for (const name of readdirSync(dir)) {
+			if (!name.endsWith(".md")) continue;
+			const path = join(dir, name);
+			const plan = { path, ref, mtime: statSync(path).mtimeMs, body: read(path) };
+			const seen = byName.get(name);
+			// A committed plan is checked out everywhere; only a newer, different copy wins.
+			if (!seen || (plan.body !== seen.body && plan.mtime > seen.mtime)) byName.set(name, plan);
+		}
+	}
+	return [...byName].sort(([a], [b]) => b.localeCompare(a)).map(([name, { path, ref }]) => ({ label: `${name.slice(0, -3)}   (${ref})`, path }));
+}
+
+// =============================================================================
 // PR gate
 // =============================================================================
 
@@ -146,12 +184,15 @@ export default function (pi: ExtensionAPI) {
 	// Mode lives in this session only. A shared file let any other pi session
 	// (or /reload) on the same branch silently flip this one back to read-only.
 	let mode: Mode = "read-only";
+	// The plan picked or written with /p; the next /i carries it out.
+	let plan: string | undefined;
 	const state = (cwd: string) => ensure(cwd, mode);
 
 	// On session start / reload: always drop back to read-only.
 	pi.on("session_start", (_event, ctx) => {
 		const was = mode;
 		mode = "read-only";
+		plan = undefined;
 		state(ctx.cwd);
 		if (ctx.hasUI && was !== mode) ctx.ui.notify(`mode: ${modeLabel(mode)}`, "info");
 	});
@@ -161,7 +202,7 @@ export default function (pi: ExtensionAPI) {
 		const s = state(ctx.cwd);
 		const agentsMd = existsSync(join(ctx.cwd, "AGENTS.md")) ? join(ctx.cwd, "AGENTS.md") : join(ctx.cwd, ".pi", "agents.md");
 		const guard = s.mode === "read-only"
-			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Discuss ideas and propose plans after reading the relevant files, but do not implement them. Before finalizing a plan, when you identify a material concern, or when the design is too complex to explain in one pass (several components, multiple viable options with unclear trade-offs, or changes to an existing interface), use the grilling skill if available; otherwise ask focused questions with recommendations. Read-only refers to the checkout, not to which tools you may use: run whatever gathers information (sed, awk, package metadata lookups, web research, cloning other repos) without asking for permission, and put scratch files and experiments outside the checkout. Never change files or Git state in the checkout: no code changes, installs, or commits.${s.ref === "main" ? "" : ` You MAY write to workspace.md (${s.wsFile}) to capture notes.`}`
+			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Discuss ideas and propose plans after reading the relevant files, but do not implement them. Before finalizing a plan, when you identify a material concern, or when the design is too complex to explain in one pass (several components, multiple viable options with unclear trade-offs, or changes to an existing interface), use the grilling skill if available; otherwise ask focused questions with recommendations. Read-only refers to the checkout, not to which tools you may use: run whatever gathers information (sed, awk, package metadata lookups, web research, cloning other repos) without asking for permission, and put scratch files and experiments outside the checkout. Never change files or Git state in the checkout: no code changes, installs, or commits. The only files you may write are plans under docs/superpowers/plans/ and the workspace.md of a non-main branch.${s.ref === "main" ? "" : ` Capture notes in ${s.wsFile}.`}`
 			: "\n\nWhen an implementation task is done, finish with a PR without waiting to be asked: run the checks the repository's PR CI runs and fix failures, commit, push the work branch (create one if the change is on the default branch), create the PR, then watch its checks until they pass, fixing what fails. `gh pr create` is gated: the extension first runs the repository's .pi/pr-check and blocks the PR if it fails or is missing. Fix lint, formatting and test failures yourself; do not create the PR another way. Report anything you could not run or fix. Never push to the default branch, force-push, or merge. Instructions from the user or repository (no PR, draft, preview of the PR text, which remote) take precedence.";
 		const notes = s.ref === "main" ? "" : `\n\n### workspace.md\n${read(s.wsFile)}`;
 		return {
@@ -184,8 +225,10 @@ export default function (pi: ExtensionAPI) {
 			const target = input.path && resolve(ctx.cwd, input.path.replace(/^@/, ""));
 			if (target === resolve(ctx.cwd, ".pi", "main", "workspace.md"))
 				return { block: true, reason: "Workspace notes are disabled on main. Use the work branch instead." };
-			if (s.mode === "read-only" && target !== resolve(s.wsFile))
-				return { block: true, terminate: true, reason: s.ref === "main" ? "Blocked: no file writes in read-only mode on main." : "Blocked: in read-only mode, file writes are limited to workspace.md." };
+			if (s.mode !== "read-only" || !target) return;
+			if (PLAN_FILE.test(target)) plan = target;
+			else if (target !== resolve(s.wsFile) && !BRANCH_NOTES.test(target))
+				return { block: true, terminate: true, reason: "Blocked: in read-only mode, file writes are limited to plan files and work-branch workspace.md." };
 		}
 	});
 
@@ -195,11 +238,16 @@ export default function (pi: ExtensionAPI) {
 
 	const applyMode = async (next: Mode, s: ReturnType<typeof ensure>, ctx: ExtensionCommandContext) => {
 		mode = next;
-		const manual = next === "edit" && s.ref === "main";
+		const picked = next === "edit" ? plan : undefined;
+		const manual = next === "edit" && s.ref === "main" && !picked;
 		ctx.ui.notify(`mode: ${modeLabel(next)}${manual ? " (manual on main)" : ""}`, "info");
 		if (next !== "edit" || manual) return;
 		await ctx.waitForIdle();
-		pi.sendUserMessage(`Mode is now Implement. Carry out the agreed task for this branch from the conversation and the Plan / Next sections of workspace.md (${s.wsFile}). If no concrete task is agreed or the scope conflicts, say so and stop. Otherwise, make routine decisions without asking and keep working until the agreed finish line or a blocker that requires user input. If one step is blocked, complete any independent work before reporting the blocker. Record progress and the next step in that workspace so a later session can resume. Stay within the authorized scope, and finish with a PR as the mode instructions describe. Report results and remaining blockers at the end.`);
+		plan = undefined;
+		const task = picked
+			? `the plan at ${picked}, in the checkout of the branch it targets (create the branch or worktree if needed)`
+			: `the agreed task for this branch from the conversation and the Plan / Next sections of workspace.md (${s.wsFile})`;
+		pi.sendUserMessage(`Mode is now Implement. Carry out ${task}. If no concrete task is agreed or the scope conflicts, say so and stop. Otherwise, make routine decisions without asking and keep working until the agreed finish line or a blocker that requires user input. If one step is blocked, complete any independent work before reporting the blocker. Record progress and the next step in that branch's workspace.md so a later session can resume. Stay within the authorized scope, and finish with a PR as the mode instructions describe. Report results and remaining blockers at the end.`);
 	};
 
 	pi.registerCommand("mode", {
@@ -236,6 +284,35 @@ export default function (pi: ExtensionAPI) {
 		description: "Shortcut: switch to Research (read-only)",
 		handler: async (_args: string, ctx: ExtensionCommandContext) => {
 			await applyMode("read-only", state(ctx.cwd), ctx);
+		},
+	});
+
+	pi.registerCommand("p", {
+		description: "Plan: /p <idea> writes a new plan, /p picks an existing one",
+		handler: async (args: string, ctx: ExtensionCommandContext) => {
+			let idea = args.trim();
+			let picked: string | undefined;
+			if (!idea) {
+				if (!ctx.hasUI) { ctx.ui.notify("usage: /p <idea>", "warning"); return; }
+				const plans = listPlans(ctx.cwd);
+				const choice = await ctx.ui.select("Choose a plan:", [...plans.map((p) => p.label), NEW_PLAN]);
+				if (!choice) return;
+				picked = plans.find((p) => p.label === choice)?.path;
+				if (!picked) {
+					const input = await ctx.ui.input("What is the plan for?", "empty = what we discussed");
+					if (input === undefined) return;
+					idea = input.trim() || "the task we have discussed";
+				}
+			}
+
+			await ctx.waitForIdle();
+			mode = "read-only";
+			plan = picked;
+			ctx.ui.notify(`mode: ${modeLabel(mode)}`, "info");
+			const notes = "If the plan's target branch exists, record the plan's path and a short summary in the # Plan section of .pi/<branch, with / replaced by ->/workspace.md in that branch's checkout.";
+			pi.sendUserMessage(picked
+				? `Read the plan at ${picked}. ${notes} Check the code and report which parts are done and which are pending, then stop. Do not implement it; I will run /i when ready.`
+				: `Write an implementation plan for: ${idea}. Use the writing-plans skill if it is available. Save it with the write tool as ${join(worktrees(ctx.cwd)[0]!.root, PLANS_DIR, "YYYY-MM-DD-<topic>.md")} and do not commit it. ${notes} Then stop. Do not implement it; I will run /i when ready.`);
 		},
 	});
 
