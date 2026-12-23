@@ -10,3 +10,6 @@
 - Once an unattended task is authorized, make routine decisions without asking. Record progress and the next step in the target workspace so a later session can resume. If blocked, continue any independent work and report blockers at the end; never go beyond the authorized scope.
 - Example finish line: run relevant tests, create a signed-off commit, push the branch, and open a draft PR. Report the PR URL and test results. Do not merge or post to Jira unless explicitly authorized.
 - To disconnect without stopping Pi, run it inside `tmux` and detach with `Ctrl-b d`.
+
+# Delivery
+- Push finished changes in this repo straight to `main`, without a PR, once `sh -e .pi/pr-check` passes. Publishing to npm still needs an explicit ask.
