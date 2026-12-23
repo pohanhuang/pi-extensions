@@ -19,7 +19,10 @@ pi -e ./branch-workspace/index.ts
 - Work branches get `.pi/<branch>/workspace.md` as context. On `main`, the extension skips creating or loading notes, disables note commands, and blocks `write`/`edit` calls to `.pi/main/workspace.md`. Existing notes are left untouched.
 - **Research mode (read-only)** — read code, discuss ideas, and refine plans without implementing them. Before finalizing a plan, when a material concern comes up, or when the design is too complex to explain in one pass, use the grilling skill if installed, or ask focused questions with recommendations. Read-only means the checkout stays unchanged: Pi can run any information-gathering command without asking and use scratch directories outside the checkout. The `write`/`edit` tools are blocked except for work-branch workspace notes. Shell commands are not filtered, so this is an instruction to Pi, not a sandbox.
 - **Implement mode** — on a work branch, `/i` starts the agreed task and tells Pi to make routine decisions without asking, continue until done or genuinely blocked, and record progress. On `main`, `/i` enables manual editing without starting a task.
-- Agree on the scope and finish line before `/i`. If there's no task or the scope conflicts, Pi stops rather than guessing. `/i` doesn't authorize commits, pushes, or PRs on its own and doesn't restart Pi after a crash or reboot.
+- Agree on the scope and finish line before `/i`. If there's no task or the scope conflicts, Pi stops rather than guessing. `/i` doesn't restart Pi after a crash or reboot.
+- **Plan notes** — once a plan is agreed, Pi is told to create the target branch's `workspace.md`, even when that branch is in another worktree, and keep it up to date.
+- **Finish with a PR** — in Implement mode, when implementation is done Pi is told to run the PR checks, commit, push the work branch, create the PR, and fix failing checks. It never pushes to the default branch, force-pushes, or merges. Your instructions and the repository's (for example no PR, draft, or preview first) take precedence.
+- Both are instructions to Pi; the extension doesn't enforce them.
 - `AGENTS.md` (or `.pi/agents.md`) injected as shared repo instructions
 
 ## Commands

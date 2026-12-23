@@ -89,6 +89,17 @@ test("Research does not block shell commands by keyword, but still blocks direct
 	assert.equal(pi.write("README.md")?.block, true);
 });
 
+test("every mode asks for notes on a plan's branch, only Implement finishes with a PR", async (t) => {
+	const pi = setup(t, "main");
+	pi.start();
+	assert.match(pi.prompt(), /another worktree/);
+	assert.doesNotMatch(pi.prompt(), /create the PR/);
+	await pi.command("i");
+	assert.match(pi.prompt(), /another worktree/);
+	assert.match(pi.prompt(), /create the PR/);
+	assert.match(pi.prompt(), /Never push to the default branch/);
+});
+
 test("/i starts Implement mode using only the current work branch's notes", async (t) => {
 	const pi = setup(t, "feature");
 	pi.start();
@@ -100,6 +111,7 @@ test("/i starts Implement mode using only the current work branch's notes", asyn
 	assert.ok(pi.messages[0].includes(pi.notes));
 	assert.match(pi.messages[0], /without asking/i);
 	assert.match(pi.messages[0], /blocker/i);
+	assert.doesNotMatch(pi.messages[0], /unless authorized/);
 	assert.equal(pi.write(".pi/main/workspace.md")?.block, true);
 	await pi.command("ws", "plan");
 	assert.ok(pi.messages[1].includes(pi.notes));
