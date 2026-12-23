@@ -152,6 +152,7 @@ test("/p <idea> asks for a plan in the main checkout, and /i then runs it even o
 	const pi = setup(t, "main");
 	pi.start();
 	await pi.command("i");
+	pi.messages.length = 0;
 	await pi.command("p", "chunk big reports");
 	const plans = join(realpathSync(pi.cwd), "docs", "superpowers", "plans");
 	assert.match(pi.prompt(), /Current mode: Research/);
