@@ -22,8 +22,20 @@ pi -e ./branch-workspace/index.ts
 - Agree on the scope and finish line before `/i`. If there's no task or the scope conflicts, Pi stops rather than guessing. `/i` doesn't restart Pi after a crash or reboot.
 - **Plan notes** — once a plan is agreed, Pi is told to create the target branch's `workspace.md`, even when that branch is in another worktree, and keep it up to date.
 - **Finish with a PR** — in Implement mode, when implementation is done Pi is told to run the PR checks, commit, push the work branch, create the PR, and fix failing checks. It never pushes to the default branch, force-pushes, or merges. Your instructions and the repository's (for example no PR, draft, or preview first) take precedence.
-- Both are instructions to Pi; the extension doesn't enforce them.
+- Both are instructions to Pi; only the PR gate below is enforced.
+- **PR gate** — before any `gh pr create` (in either mode), the extension runs `.pi/pr-check` and blocks the PR if it fails or doesn't exist. Lint, format and test failures go back to Pi to fix and retry.
 - `AGENTS.md` (or `.pi/agents.md`) injected as shared repo instructions
+
+## PR gate
+
+Put the repository's PR checks in `.pi/pr-check`, a shell script run with `sh -e` (15 minute timeout):
+
+```sh
+npm run lint
+npm test
+```
+
+It runs from the top of the checkout where `gh pr create` runs. A worktree without its own file uses the main checkout's. It only catches `gh pr create` typed in a Bash command; `gh api`, `gh` aliases and wrapper scripts get past it.
 
 ## Commands
 
@@ -46,6 +58,7 @@ pi -e ./branch-workspace/index.ts
   agents.md                   shared repo instructions
   <branch>/
     workspace.md              plan, discussion, progress notes (not on main)
+  pr-check                    checks that must pass before gh pr create
 ```
 
 ## Mode rules

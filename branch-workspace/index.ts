@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { execSync } from "node:child_process";
-import { join, resolve } from "node:path";
+import { execFile, execSync } from "node:child_process";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 
 const MODES = ["read-only", "edit"] as const;
 type Mode = (typeof MODES)[number];
@@ -90,6 +91,54 @@ function ensure(cwd: string, mode: Mode): { ref: string; dir: string; wsFile: st
 }
 
 // =============================================================================
+// PR gate
+// =============================================================================
+
+// shortcut: matches `gh pr create` as written in bash; `gh api`, aliases or scripts bypass it.
+const PR_CREATE = /(?:^|[;&|(\n])[ \t]*(?:(?:then|do|else|time|command|exec)[ \t]+|\w+=\S*[ \t]+|timeout[ \t]+\S+[ \t]+)*gh[ \t]+(?:(?:-R|--repo)[ \t]+\S+[ \t]+)?pr[ \t]+(?:create|new)\b/;
+const HEREDOC_BODY = /(<<-?[ \t]*(['"]?)(\w+)\2[^\n]*)\n[\s\S]*?\n[ \t]*\3(?=\n|$)/g;
+
+/** Directory `gh pr create` runs in: undefined = no PR command, null = can't tell. */
+function prCreateDir(command: string, cwd: string): string | null | undefined {
+	const script = command.replace(HEREDOC_BODY, "$1");
+	const match = PR_CREATE.exec(script);
+	if (!match) return undefined;
+	let dir = cwd;
+	for (const [, raw] of script.slice(0, match.index).matchAll(/(?:^|[;&|(\n])[ \t]*cd[ \t]+("[^"]*"|'[^']*'|[^\s;&|)]+)/g)) {
+		const target = raw!.replace(/^(["'])(.*)\1$/, "$2").replace(/^~(?=\/|$)/, homedir());
+		if (target === "-" || /[$`]/.test(target)) return null;
+		dir = resolve(dir, target);
+	}
+	return dir;
+}
+
+function blockPr(why: string) {
+	return { block: true, reason: `Blocked gh pr create: ${why}` };
+}
+
+/** Run the repository's .pi/pr-check; block the PR unless it passes. */
+async function checkPr(dir: string | null, signal: AbortSignal | undefined) {
+	if (dir === null) return blockPr("cannot tell which directory it runs in. Use `cd <literal path> && gh pr create`.");
+	let root: string;
+	let mainRoot: string;
+	try {
+		const [top, common] = execSync("git rev-parse --path-format=absolute --show-toplevel --git-common-dir", { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n");
+		root = top!;
+		mainRoot = dirname(common!);
+	} catch { return blockPr(`${dir} is not a git checkout, so the checks cannot run. Tell the user.`); }
+	const check = [root, mainRoot].map((r) => join(r, ".pi", "pr-check")).find((path) => existsSync(path));
+	if (!check) return blockPr(`no .pi/pr-check in ${mainRoot}, so the checks cannot run. Tell the user why, and propose its contents from the CI config; do not create it without their approval.`);
+	// -e: any failing line fails the check, not only the last one.
+	const failure = await new Promise<string | undefined>((done) => {
+		execFile("sh", ["-e", check], { cwd: root, signal, timeout: 15 * 60_000, maxBuffer: 50 * 1024 * 1024 }, (error, stdout, stderr) => {
+			done(error ? `${stdout}${stderr}`.slice(-4000) || error.message : undefined);
+		});
+	});
+	if (failure === undefined) return undefined;
+	return blockPr(`${check} failed in ${root}. Fix the failures (lint, formatting, tests) yourself and run gh pr create again. Never edit pr-check or weaken tests to get past it. Only if you cannot fix them or the checks cannot run, stop and tell the user why.\n\n${failure}`);
+}
+
+// =============================================================================
 // Extension
 // =============================================================================
 
@@ -113,7 +162,7 @@ export default function (pi: ExtensionAPI) {
 		const agentsMd = existsSync(join(ctx.cwd, "AGENTS.md")) ? join(ctx.cwd, "AGENTS.md") : join(ctx.cwd, ".pi", "agents.md");
 		const guard = s.mode === "read-only"
 			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Discuss ideas and propose plans after reading the relevant files, but do not implement them. Before finalizing a plan, when you identify a material concern, or when the design is too complex to explain in one pass (several components, multiple viable options with unclear trade-offs, or changes to an existing interface), use the grilling skill if available; otherwise ask focused questions with recommendations. Read-only refers to the checkout, not to which tools you may use: run whatever gathers information (sed, awk, package metadata lookups, web research, cloning other repos) without asking for permission, and put scratch files and experiments outside the checkout. Never change files or Git state in the checkout: no code changes, installs, or commits.${s.ref === "main" ? "" : ` You MAY write to workspace.md (${s.wsFile}) to capture notes.`}`
-			: "\n\nWhen an implementation task is done, finish with a PR without waiting to be asked: run the checks the repository's PR CI runs and fix failures, commit, push the work branch (create one if the change is on the default branch), create the PR, then watch its checks until they pass, fixing what fails. Report anything you could not run or fix. Never push to the default branch, force-push, or merge. Instructions from the user or repository (no PR, draft, preview of the PR text, which remote) take precedence.";
+			: "\n\nWhen an implementation task is done, finish with a PR without waiting to be asked: run the checks the repository's PR CI runs and fix failures, commit, push the work branch (create one if the change is on the default branch), create the PR, then watch its checks until they pass, fixing what fails. `gh pr create` is gated: the extension first runs the repository's .pi/pr-check and blocks the PR if it fails or is missing. Fix lint, formatting and test failures yourself; do not create the PR another way. Report anything you could not run or fix. Never push to the default branch, force-push, or merge. Instructions from the user or repository (no PR, draft, preview of the PR text, which remote) take precedence.";
 		const notes = s.ref === "main" ? "" : `\n\n### workspace.md\n${read(s.wsFile)}`;
 		return {
 			systemPrompt: `${event.systemPrompt}\n\n## Per-Branch Workspace\nBranch: ${s.ref}\nWorkspace: ${s.dir}\nCurrent mode: ${modeLabel(s.mode)}${guard}\n\nOnce a plan is agreed, and before carrying it out, make sure its target branch has <that checkout>/.pi/<branch, with / replaced by ->/workspace.md, even when that branch is in another worktree. Record the plan or its file path, progress, and the next step there, and update it when the work finishes. Never write workspace notes to .pi/main/workspace.md. Keep notes on the work branch only.\n\n### ${agentsMd.endsWith("AGENTS.md") ? "AGENTS.md" : ".pi/agents.md"}\n${read(agentsMd)}${notes}`,
@@ -121,10 +170,15 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// Gate tool calls based on current mode.
-	// Bash is deliberately ungated: keyword matching blocked read-only commands, so the prompt guard covers it.
+	// Bash is gated only for `gh pr create`: broad keyword matching blocked read-only commands.
 	pi.on("tool_call", (event, ctx) => {
 		const s = state(ctx.cwd);
-		const input = event.input as { path?: string };
+		const input = event.input as { path?: string; command?: string };
+
+		if (event.toolName === "bash" && input.command) {
+			const dir = prCreateDir(input.command, ctx.cwd);
+			return dir === undefined ? undefined : checkPr(dir, ctx.signal);
+		}
 
 		if (event.toolName === "write" || event.toolName === "edit") {
 			const target = input.path && resolve(ctx.cwd, input.path.replace(/^@/, ""));

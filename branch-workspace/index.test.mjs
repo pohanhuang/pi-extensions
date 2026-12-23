@@ -100,6 +100,41 @@ test("every mode asks for notes on a plan's branch, only Implement finishes with
 	assert.match(pi.prompt(), /Never push to the default branch/);
 });
 
+test("gh pr create is blocked until .pi/pr-check passes", async (t) => {
+	const pi = setup(t, "feature");
+	pi.start();
+	const check = join(pi.cwd, ".pi", "pr-check");
+	assert.match((await pi.bash("git push && gh pr create --fill")).reason, /\.pi\/pr-check/);
+	writeFileSync(check, "echo lint-error\nfalse\ntrue\n");
+	const failed = await pi.bash("gh pr create --fill");
+	assert.equal(failed.block, true);
+	assert.equal(failed.terminate, undefined, "Pi must keep going so it can fix the failure");
+	assert.match(failed.reason, /lint-error/);
+	writeFileSync(check, "true\n");
+	assert.equal(await pi.bash("gh pr create --fill"), undefined);
+});
+
+test("only real gh pr create commands are gated", async (t) => {
+	const pi = setup(t, "feature");
+	pi.start();
+	assert.equal(await pi.bash('rg "gh pr create" README.md'), undefined);
+	assert.equal(await pi.bash("cat > notes <<'EOF'\ngh pr create\nEOF\necho done"), undefined);
+	assert.equal((await pi.bash("cat > body <<'EOF'\ntext\nEOF\nurl=$(gh pr create --body-file body)")).block, true);
+});
+
+test("the check runs in the worktree the command cds into, using the main checkout's pr-check", async (t) => {
+	const pi = setup(t, "feature");
+	pi.start();
+	const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: pi.cwd });
+	git("commit", "-qm", "init", "--allow-empty");
+	git("worktree", "add", "-q", "wt", "-b", "other");
+	writeFileSync(join(pi.cwd, "wt", "only-in-worktree"), "");
+	writeFileSync(join(pi.cwd, ".pi", "pr-check"), "test -f only-in-worktree\n");
+	assert.equal(await pi.bash("cd wt && gh pr create --fill"), undefined);
+	assert.equal((await pi.bash("gh pr create --fill")).block, true);
+	assert.equal((await pi.bash('cd "$W" && gh pr create --fill')).block, true);
+});
+
 test("/i starts Implement mode using only the current work branch's notes", async (t) => {
 	const pi = setup(t, "feature");
 	pi.start();
