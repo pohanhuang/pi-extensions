@@ -89,15 +89,6 @@ function ensure(cwd: string, mode: Mode): { ref: string; dir: string; wsFile: st
 	return { ref, dir, wsFile, mode };
 }
 
-function mutatingBash(command: string): boolean {
-	// `2>/dev/null` and friends discard output — not a mutation, so strip them
-	// before the redirect check. Interpreters (python/node) are read-only in
-	// practice here (JSON parsing in pipelines) and stay allowed.
-	// ponytail: heuristic, not a sandbox — the prompt guard is the real contract.
-	const c = command.replace(/\d?>>?\s*\/dev\/null/g, "");
-	return /(^|[;&|()\s])(rm|mv|cp|touch|mkdir|rmdir|ln|chmod|chown|npm|pnpm|yarn|git\s+(commit|add|reset|checkout|switch|merge|rebase|clean|stash|push|pull|apply|am))\b|>>?|\btee\b/.test(c);
-}
-
 // =============================================================================
 // Extension
 // =============================================================================
@@ -121,7 +112,7 @@ export default function (pi: ExtensionAPI) {
 		const s = state(ctx.cwd);
 		const agentsMd = existsSync(join(ctx.cwd, "AGENTS.md")) ? join(ctx.cwd, "AGENTS.md") : join(ctx.cwd, ".pi", "agents.md");
 		const guard = s.mode === "read-only"
-			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Discuss ideas and propose plans after reading the relevant files, but do not implement them. Before finalizing a plan, when you identify a material concern, or when the design is too complex to explain in one pass (several components, multiple viable options with unclear trade-offs, or changes to an existing interface), use the grilling skill if available; otherwise ask focused questions with recommendations. Absolutely no code changes, writes, installs, commits, or any mutation to project files.${s.ref === "main" ? "" : ` You MAY write to workspace.md (${s.wsFile}) to capture notes.`}`
+			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Discuss ideas and propose plans after reading the relevant files, but do not implement them. Before finalizing a plan, when you identify a material concern, or when the design is too complex to explain in one pass (several components, multiple viable options with unclear trade-offs, or changes to an existing interface), use the grilling skill if available; otherwise ask focused questions with recommendations. Read-only refers to the checkout, not to which tools you may use: run whatever gathers information (sed, awk, package metadata lookups, web research, cloning other repos) without asking for permission, and put scratch files and experiments outside the checkout. Never change files or Git state in the checkout: no code changes, installs, or commits.${s.ref === "main" ? "" : ` You MAY write to workspace.md (${s.wsFile}) to capture notes.`}`
 			: "";
 		const notes = s.ref === "main" ? "" : `\n\n### workspace.md\n${read(s.wsFile)}`;
 		return {
@@ -130,9 +121,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// Gate tool calls based on current mode.
+	// Bash is deliberately ungated: keyword matching blocked read-only commands, so the prompt guard covers it.
 	pi.on("tool_call", (event, ctx) => {
 		const s = state(ctx.cwd);
-		const input = event.input as { path?: string; command?: string };
+		const input = event.input as { path?: string };
 
 		if (event.toolName === "write" || event.toolName === "edit") {
 			const target = input.path && resolve(ctx.cwd, input.path.replace(/^@/, ""));
@@ -141,8 +133,6 @@ export default function (pi: ExtensionAPI) {
 			if (s.mode === "read-only" && target !== resolve(s.wsFile))
 				return { block: true, terminate: true, reason: s.ref === "main" ? "Blocked: no file writes in read-only mode on main." : "Blocked: in read-only mode, file writes are limited to workspace.md." };
 		}
-		if (s.mode === "read-only" && event.toolName === "bash" && input.command && mutatingBash(input.command))
-			return { block: true, terminate: true, reason: "Blocked mutating bash: read-only mode." };
 	});
 
 	// =============================================================================

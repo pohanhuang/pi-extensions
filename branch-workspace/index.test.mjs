@@ -27,6 +27,7 @@ function setup(t, branch, sharedCwd) {
 		prompt: () => events.get("before_agent_start")({ systemPrompt: "" }, ctx).systemPrompt,
 		command: (name, args = "") => commands.get(name)(args, ctx),
 		write: (path) => events.get("tool_call")({ toolName: "write", input: { path } }, ctx),
+		bash: (command) => events.get("tool_call")({ toolName: "bash", input: { command } }, ctx),
 		notes: join(cwd, ".pi", branch, "workspace.md"),
 		messages,
 	};
@@ -77,6 +78,15 @@ test("Research lets Pi discuss and stress-test plans without enabling code edits
 	assert.equal(pi.write("README.md")?.block, true);
 	assert.equal(pi.write(pi.notes), undefined);
 	assert.equal(pi.messages.length, 1);
+});
+
+test("Research does not block shell commands by keyword, but still blocks direct edits", (t) => {
+	const pi = setup(t, "main");
+	pi.start();
+	assert.equal(pi.bash('f=a.go:69; ln=${f##*:}; echo "$ln"'), undefined);
+	assert.equal(pi.bash("npm view pi version"), undefined);
+	assert.equal(pi.bash("mkdir -p /tmp/scratch && echo x > /tmp/scratch/out"), undefined);
+	assert.equal(pi.write("README.md")?.block, true);
 });
 
 test("/i starts Implement mode using only the current work branch's notes", async (t) => {
