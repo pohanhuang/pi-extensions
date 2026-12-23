@@ -44,9 +44,8 @@ test("main does not create notes or allow note commands and writes", async (t) =
 	await pi.command("e");
 	assert.equal(pi.write("@.pi/main/workspace.md")?.block, true);
 	assert.equal(pi.write("README.md"), undefined);
-	assert.equal(pi.messages.length, 0, "Implement on main must not start an unattended task");
 	await pi.command("ws", "commit");
-	assert.equal(pi.messages.length, 1);
+	assert.equal(pi.messages.length, 2);
 	assert.equal(existsSync(pi.notes), false);
 });
 
@@ -185,6 +184,17 @@ test("/p lists plans from every worktree, newest first, and loads the picked one
 	assert.equal(pi.write("other/.pi/main/workspace.md")?.block, true);
 	await pi.command("i");
 	assert.ok(pi.messages[1].includes(picked));
+});
+
+test("/i on main continues the agreed task, and Implement keeps going between steps", async (t) => {
+	const pi = setup(t, "main");
+	pi.start();
+	assert.doesNotMatch(pi.prompt(), /do not stop between steps/);
+	await pi.command("i");
+	assert.match(pi.messages[0], /^Mode is now Implement\./);
+	assert.match(pi.messages[0], /without asking/);
+	assert.doesNotMatch(pi.messages[0], /\.pi\/main/);
+	assert.match(pi.prompt(), /do not stop between steps/);
 });
 
 test("/i starts Implement mode using only the current work branch's notes", async (t) => {

@@ -203,7 +203,7 @@ export default function (pi: ExtensionAPI) {
 		const agentsMd = existsSync(join(ctx.cwd, "AGENTS.md")) ? join(ctx.cwd, "AGENTS.md") : join(ctx.cwd, ".pi", "agents.md");
 		const guard = s.mode === "read-only"
 			? `\n\nMODE GUARD: mode is read-only — maximize reading, minimize output. ALWAYS read actual files first (use read/grep/bash). Trace real code paths. Verify every assumption with evidence from the codebase. Discuss ideas and propose plans after reading the relevant files, but do not implement them. Before finalizing a plan, when you identify a material concern, or when the design is too complex to explain in one pass (several components, multiple viable options with unclear trade-offs, or changes to an existing interface), use the grilling skill if available; otherwise ask focused questions with recommendations. Read-only refers to the checkout, not to which tools you may use: run whatever gathers information (sed, awk, package metadata lookups, web research, cloning other repos) without asking for permission, and put scratch files and experiments outside the checkout. Never change files or Git state in the checkout: no code changes, installs, or commits. The only files you may write are plans under docs/superpowers/plans/ and the workspace.md of a non-main branch.${s.ref === "main" ? "" : ` Capture notes in ${s.wsFile}.`}`
-			: "\n\nWhen an implementation task is done, finish with a PR without waiting to be asked: run the checks the repository's PR CI runs and fix failures, commit, push the work branch (create one if the change is on the default branch), create the PR, then watch its checks until they pass, fixing what fails. `gh pr create` is gated: the extension first runs the repository's .pi/pr-check and blocks the PR if it fails or is missing. Fix lint, formatting and test failures yourself; do not create the PR another way. Report anything you could not run or fix. Never push to the default branch, force-push, or merge. Instructions from the user or repository (no PR, draft, preview of the PR text, which remote) take precedence.";
+			: "\n\nOnce a task is agreed, carry it through to the finish line: do not stop between steps or tasks to ask whether to continue. Stop only for a blocker that needs the user's decision, or before an action they asked to approve first.\n\nWhen an implementation task is done, finish with a PR without waiting to be asked: run the checks the repository's PR CI runs and fix failures, commit, push the work branch (create one if the change is on the default branch), create the PR, then watch its checks until they pass, fixing what fails. `gh pr create` is gated: the extension first runs the repository's .pi/pr-check and blocks the PR if it fails or is missing. Fix lint, formatting and test failures yourself; do not create the PR another way. Report anything you could not run or fix. Never push to the default branch, force-push, or merge. Instructions from the user or repository (no PR, draft, preview of the PR text, which remote) take precedence.";
 		const notes = s.ref === "main" ? "" : `\n\n### workspace.md\n${read(s.wsFile)}`;
 		return {
 			systemPrompt: `${event.systemPrompt}\n\n## Per-Branch Workspace\nBranch: ${s.ref}\nWorkspace: ${s.dir}\nCurrent mode: ${modeLabel(s.mode)}${guard}\n\nOnce a plan is agreed, and before carrying it out, make sure its target branch has <that checkout>/.pi/<branch, with / replaced by ->/workspace.md, even when that branch is in another worktree. Record the plan or its file path, progress, and the next step there, and update it when the work finishes. Never write workspace notes to .pi/main/workspace.md. Keep notes on the work branch only.\n\n### ${agentsMd.endsWith("AGENTS.md") ? "AGENTS.md" : ".pi/agents.md"}\n${read(agentsMd)}${notes}`,
@@ -239,14 +239,15 @@ export default function (pi: ExtensionAPI) {
 	const applyMode = async (next: Mode, s: ReturnType<typeof ensure>, ctx: ExtensionCommandContext) => {
 		mode = next;
 		const picked = next === "edit" ? plan : undefined;
-		const manual = next === "edit" && s.ref === "main" && !picked;
-		ctx.ui.notify(`mode: ${modeLabel(next)}${manual ? " (manual on main)" : ""}`, "info");
-		if (next !== "edit" || manual) return;
+		ctx.ui.notify(`mode: ${modeLabel(next)}`, "info");
+		if (next !== "edit") return;
 		await ctx.waitForIdle();
 		plan = undefined;
 		const task = picked
 			? `the plan at ${picked}, in the checkout of the branch it targets (create the branch or worktree if needed)`
-			: `the agreed task for this branch from the conversation and the Plan / Next sections of workspace.md (${s.wsFile})`;
+			: s.ref === "main"
+				? "the agreed task from the conversation, in the checkout of the branch it targets"
+				: `the agreed task for this branch from the conversation and the Plan / Next sections of workspace.md (${s.wsFile})`;
 		pi.sendUserMessage(`Mode is now Implement. Carry out ${task}. If no concrete task is agreed or the scope conflicts, say so and stop. Otherwise, make routine decisions without asking and keep working until the agreed finish line or a blocker that requires user input. If one step is blocked, complete any independent work before reporting the blocker. Record progress and the next step in that branch's workspace.md so a later session can resume. Stay within the authorized scope, and finish with a PR as the mode instructions describe. Report results and remaining blockers at the end.`);
 	};
 
